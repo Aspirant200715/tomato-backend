@@ -14,8 +14,8 @@ Correctness under concurrency comes first. PostgreSQL constraints and row locks 
 | Requirement | Status |
 |---|---|
 | Foundation: config, error format, health checks, Docker, CI | done |
-| M1 Auth and roles (JWT) | planned (#2) |
-| M2 Order state machine and idempotent creation | planned (#2) |
+| M1 Auth and roles (JWT) | done |
+| M2 Order state machine and idempotent creation | done |
 | M6 Signed payment webhook | planned (#3) |
 | M3 Rider locations (Redis GEO, 60 s offline) | planned (#4) |
 | M4 Async dispatch, 30 s offers, concurrency safety | planned (#5) |

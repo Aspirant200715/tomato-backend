@@ -62,7 +62,8 @@ The request and response details below are finalised per phase; `/docs` is autho
 | GET | `/health` | public | liveness |
 | GET | `/health/ready` | public | Postgres, Redis and worker checks; 503 when degraded |
 | POST | `/api/auth/register` | public | creates a CUSTOMER, RESTAURANT or RIDER account |
-| POST | `/api/auth/login` | public | returns `{"access_token", "token_type", "role", "actor_id"}` |
+| POST | `/api/auth/login` | public | returns `{"access_token", "token_type", "role", "user_id", "actor_id"}` |
+| GET | `/api/auth/me` | any | the decoded caller |
 | POST | `/api/orders` | CUSTOMER | `Idempotency-Key` header required |
 | GET | `/api/orders/{id}` | owner customer, owning restaurant, assigned rider, ADMIN | |
 | POST | `/api/orders/{id}/status` | per state machine | body `{"status": "ACCEPTED"}` |
@@ -75,6 +76,49 @@ The request and response details below are finalised per phase; `/docs` is autho
 | POST | `/api/support/ask` | CUSTOMER (owner), ADMIN | `{"order_id", "question"}` |
 | GET | `/api/support/delays` | ADMIN | delay classification of active orders |
 | POST | `/api/eval/actors` | public, flag-gated | evaluator fixtures |
+
+## Orders
+
+`POST /api/orders` requires the headers `Authorization: Bearer <customer token>` and `Idempotency-Key: <1-255 printable chars>`.
+
+```json
+{"restaurant_id": "...", "items": [{"name": "Masala Dosa", "quantity": 2, "unit_price": 12000}],
+ "delivery": {"lat": 12.98, "lng": 77.60}}
+```
+
+- `201` means the order was created. `200` with `Idempotent-Replayed: true` means a replay of the same key and body.
+- `409 IDEMPOTENCY_KEY_REUSED` means the same key was sent with a different body.
+- `400 IDEMPOTENCY_KEY_REQUIRED` means the key is missing or malformed.
+- `422 RESTAURANT_NOT_FOUND` or `VALIDATION_ERROR` means the body is invalid.
+
+Prices are integers in paise, and `total` is computed by the server. If `delivery` is omitted, it defaults to about 1.1 km from the restaurant.
+
+Order response:
+
+```json
+{"id": "...", "status": "PLACED", "total": 24000, "payment_status": "PENDING",
+ "dispatch_status": "NOT_STARTED", "customer_id": "...", "restaurant_id": "...",
+ "items": [{"name": "Masala Dosa", "quantity": 2, "unit_price": 12000}],
+ "delivery": {"lat": 12.98, "lng": 77.6}, "version": 1, "created_at": "...", "updated_at": "..."}
+```
+
+`POST /api/orders/{id}/status` takes `{"status": "ACCEPTED", "reason": "optional"}`.
+
+| From | To | Allowed roles | Guard |
+|---|---|---|---|
+| PLACED | ACCEPTED | RESTAURANT (owner), ADMIN | payment must be PAID (`409 PAYMENT_REQUIRED`) |
+| PLACED | CANCELLED | CUSTOMER (owner), RESTAURANT (owner), ADMIN | |
+| ACCEPTED | READY | RESTAURANT (owner), ADMIN | triggers async dispatch through the outbox |
+| ACCEPTED | CANCELLED | RESTAURANT (owner), ADMIN | |
+| READY | PICKED_UP | assigned RIDER, ADMIN | |
+| READY | CANCELLED | ADMIN | |
+| PICKED_UP | DELIVERED | assigned RIDER, ADMIN | releases rider capacity |
+| PICKED_UP | CANCELLED | ADMIN | |
+
+Errors:
+- `409 INVALID_TRANSITION`: the pair is not allowed. `details.allowed` lists the legal next states.
+- `403 TRANSITION_FORBIDDEN`: the caller's role is wrong for this transition.
+- `404 ORDER_NOT_FOUND`: the caller is unrelated to the order.
 
 ## SSE events (`/api/orders/{id}/track`)
 
