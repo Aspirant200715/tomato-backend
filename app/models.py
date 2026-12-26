@@ -4,7 +4,7 @@ from app.core.outbox import OutboxEvent
 from app.database import Base
 from app.modules.auth.models import User
 from app.modules.orders.models import IdempotencyRecord, Order, OrderEvent, OrderItem
-from app.modules.payments.models import Payment
+from app.modules.payments.models import Payment, PaymentEvent
 from app.modules.restaurants.models import Restaurant
 from app.modules.riders.models import Rider
 
@@ -16,6 +16,7 @@ __all__ = [
     "OrderItem",
     "OutboxEvent",
     "Payment",
+    "PaymentEvent",
     "Restaurant",
     "Rider",
     "User",

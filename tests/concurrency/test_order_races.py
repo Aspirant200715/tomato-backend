@@ -8,8 +8,8 @@ from tests.helpers import (
     bearer,
     count,
     make_actors,
-    mark_paid,
     order_body,
+    pay,
     place_order,
     status_events,
 )
@@ -38,7 +38,7 @@ async def test_concurrent_same_idempotency_key_creates_one_order(client):
 async def test_concurrent_same_transition_applies_once(client):
     actors = await make_actors(client, restaurants=1, customers=1)
     order = await place_order(client, actors["customers"][0], actors["restaurants"][0])
-    await mark_paid(order["id"])
+    await pay(client, order)
     headers = bearer(actors["restaurants"][0]["token"])
     url = f"/api/orders/{order['id']}/status"
 
@@ -55,7 +55,7 @@ async def test_conflicting_transitions_serialise(client):
     """READY and CANCELLED race from ACCEPTED: exactly one wins, the other sees its result."""
     actors = await make_actors(client, restaurants=1, customers=1)
     order = await place_order(client, actors["customers"][0], actors["restaurants"][0])
-    await mark_paid(order["id"])
+    await pay(client, order)
     headers = bearer(actors["restaurants"][0]["token"])
     url = f"/api/orders/{order['id']}/status"
     await client.post(url, json={"status": "ACCEPTED"}, headers=headers)

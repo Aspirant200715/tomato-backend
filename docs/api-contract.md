@@ -50,6 +50,32 @@ Body: `{"id": "evt_...", "type": "payment.succeeded", "data": {"order_id": "..."
 
 Header: `X-Signature: t=<unix seconds>,v1=<hex HMAC-SHA256(secret, "<t>.<raw body>")>`.
 
+| Result | Response |
+|---|---|
+| processed | `200 {"status": "processed", "event_id", "outcome": "APPLIED" / "FAILED" / "REFUND_REQUIRED" / "IGNORED_ALREADY_PAID"}` |
+| duplicate event id | `200 {"status": "duplicate", "event_id", "outcome": null}` |
+| no header | `401 SIGNATURE_MISSING` |
+| bad or forged signature | `401 SIGNATURE_INVALID` |
+| timestamp outside ±300 s | `401 SIGNATURE_EXPIRED` |
+| bad JSON or schema, unsupported type | `422 INVALID_PAYLOAD` |
+| amount differs from the order total | `422 AMOUNT_MISMATCH` |
+| unknown order | `404 ORDER_NOT_FOUND` |
+| body larger than 64 KB | `413 PAYLOAD_TOO_LARGE` |
+
+Signing example, using a local test secret:
+
+```python
+import hashlib, hmac, json, time
+
+secret = "whsec_local_dev"
+body = json.dumps(
+    {"id": "evt_1", "type": "payment.succeeded", "data": {"order_id": "<id>", "amount": 24000}}
+).encode()
+t = int(time.time())
+sig = hmac.new(secret.encode(), f"{t}.".encode() + body, hashlib.sha256).hexdigest()
+headers = {"X-Signature": f"t={t},v1={sig}", "Content-Type": "application/json"}
+```
+
 ### Order JSON
 Always contains `id`, `status` and `total`.
 
