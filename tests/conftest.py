@@ -7,7 +7,7 @@ os.environ["DATABASE_URL"] = os.environ.get(
 )
 os.environ["REDIS_URL"] = os.environ.get("TEST_REDIS_URL", "redis://localhost:56379/15")
 os.environ["CELERY_BROKER_URL"] = os.environ["REDIS_URL"]
-os.environ["SECRET_KEY"] = "test-secret-key"
+os.environ["SECRET_KEY"] = "test-secret-key-0123456789abcdef-0123456789"
 os.environ["PAYMENT_WEBHOOK_SECRET"] = "whsec_test_secret"
 os.environ["ENABLE_EVAL_ACTORS"] = "true"
 os.environ["LLM_API_KEY"] = ""

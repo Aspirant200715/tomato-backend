@@ -26,6 +26,12 @@ Each entry gives the decision, why it was made, and what it costs. Policies that
 
 **Why:** once the restaurant has started cooking, a customer cancellation needs human handling.
 
+Cancelling an order that is already `PAID` sets `payment_status = REFUND_REQUIRED`, so the refund is visible to ops and never forgotten.
+
+A repeated request for the status the order already has returns `200` with the unchanged order. No duplicate event or outbox row is written.
+
+Callers unrelated to an order get `404 ORDER_NOT_FOUND`, never `403`, so order ids can't be probed. A related caller with the wrong role for a transition gets `403 TRANSITION_FORBIDDEN`.
+
 ## D4. Restaurant acceptance timeout
 **Decision:** no automatic cancellation in v1. An order that is paid but not accepted within 10 minutes is reported as `PREPARATION_DELAY` by the delay classifier, so ops can act. **Why:** auto-cancelling paid orders without a refund flow does more harm than good.
 
@@ -76,3 +82,15 @@ Each entry gives the decision, why it was made, and what it costs. Policies that
 
 ## D15. Validation status code
 **Decision:** schema validation failures return `422 VALIDATION_ERROR`, which is FastAPI's native behaviour and matches the OpenAPI docs. Malformed protocol-level input (missing `Idempotency-Key`, unparsable signature header) returns `400`.
+
+## D16. Stateless JWTs
+**Decision:** HS256 access tokens carry `sub` (user id), `role` and `actor_id` (rider id, restaurant id, or user id), and expire after 24 hours. The algorithm is pinned on decode, so `alg=none` and algorithm-confusion tokens are rejected. Requests do not hit the database for authentication.
+
+**Trade-off:** a token can't be revoked before it expires. In production that would need short-lived access tokens with refresh tokens, or a denylist in Redis.
+
+In production the signing key must be at least 32 characters, and startup fails otherwise.
+
+## D17. Lenient order input, strict output
+**Decision:** order input accepts common field spellings (`restaurantId`, `qty`, `price`, `item_name` and so on) and ignores unknown fields. Output always uses one fixed schema.
+
+The idempotency hash is computed over the *validated* body. Two spellings of the same order therefore count as the same request.

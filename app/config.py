@@ -51,8 +51,9 @@ class Settings(BaseSettings):
         if not self.celery_broker_url:
             self.celery_broker_url = urlsplit(self.redis_url)._replace(path="/1").geturl()
         if self.app_env == "production":
-            if self.secret_key.get_secret_value() in {"", "dev-only-change-me", "replace_me"}:
-                raise ValueError("SECRET_KEY must be set in production")
+            key = self.secret_key.get_secret_value()
+            if key in {"dev-only-change-me", "replace_me"} or len(key) < 32:
+                raise ValueError("SECRET_KEY must be set to at least 32 characters in production")
             if not self.payment_webhook_secret.get_secret_value():
                 raise ValueError("PAYMENT_WEBHOOK_SECRET must be set in production")
         return self

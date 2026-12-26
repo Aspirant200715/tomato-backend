@@ -25,4 +25,6 @@ def test_production_requires_real_secrets():
     with pytest.raises(ValueError, match="SECRET_KEY"):
         Settings(app_env="production", secret_key="replace_me", payment_webhook_secret="x")
     with pytest.raises(ValueError, match="PAYMENT_WEBHOOK_SECRET"):
-        Settings(app_env="production", secret_key="real", payment_webhook_secret="")
+        Settings(app_env="production", secret_key="k" * 32, payment_webhook_secret="")
+    with pytest.raises(ValueError, match="SECRET_KEY"):
+        Settings(app_env="production", secret_key="too-short", payment_webhook_secret="x")
