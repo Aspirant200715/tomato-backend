@@ -1,0 +1,78 @@
+# Engineering decisions
+
+Each entry gives the decision, why it was made, and what it costs. Policies that the brief left open are decided here, so they are not invented silently in code.
+
+## D1. Order request body and pricing
+**Decision:** `POST /api/orders` takes `restaurant_id`, `items[]` (`name`, `quantity`, `unit_price` in paise) and an optional `delivery {lat, lng}`. The server computes `total`; a client-sent total is ignored. Limits: 1–50 items, quantity 1–100, unit price 0–10,000,000 paise.
+
+**Why:** restaurants created by the evaluator fixture have no menu, and the payment webhook amount must equal the order total we return. **Trade-off:** in production, prices would come from a menu service. That is noted as future work.
+
+## D2. Idempotency
+**Decision:** the key is scoped to `(customer_id, Idempotency-Key)` and is stored with a SHA-256 of the canonical (sorted-key) JSON body.
+- Same key and same body returns the original order with `200`; the first call returns `201`.
+- Same key with a different body returns `409 IDEMPOTENCY_KEY_REUSED`.
+- Concurrent requests with the same key race on the unique constraint. The loser rolls back, reads the winner's record and returns it.
+
+**Retention:** records are kept for 24 hours; a cleanup task deletes older ones.
+
+## D3. Cancellation policy
+| Current status | Who may cancel |
+|---|---|
+| PLACED | customer (owner), restaurant (owner), admin |
+| ACCEPTED | restaurant (owner), admin |
+| READY | admin only (pending offers are cancelled; an active assignment is closed and capacity released) |
+| PICKED_UP | admin only (assignment closed, capacity released) |
+| DELIVERED / CANCELLED | nobody (terminal) |
+
+**Why:** once the restaurant has started cooking, a customer cancellation needs human handling.
+
+## D4. Restaurant acceptance timeout
+**Decision:** no automatic cancellation in v1. An order that is paid but not accepted within 10 minutes is reported as `PREPARATION_DELAY` by the delay classifier, so ops can act. **Why:** auto-cancelling paid orders without a refund flow does more harm than good.
+
+## D5. Payment outcomes
+- `payment.succeeded` with a matching amount: payment becomes `SUCCEEDED` and the order's `payment_status` becomes `PAID`. The order stays `PLACED` until the restaurant accepts; accepting requires `PAID`.
+- `payment.failed`: payment becomes `FAILED`. The order can't be accepted; the customer can cancel it.
+- Success after cancellation: the event is recorded and `payment_status` becomes `REFUND_REQUIRED`. The order is never resurrected.
+- Amount mismatch or unknown order: `4xx`, and no state change.
+- Duplicate event id: `200 {"status": "duplicate"}`, with no side effects.
+- Replay window: `|now - t| <= 300 s`, using the server clock.
+
+## D6. Offers: sequential, capacity reserved on accept
+**Decision:** one pending offer per order at a time, with a 30-second TTL. Capacity is reserved only when the rider accepts. To avoid offering riders work they can't take, selection counts `active_load + pending offers < capacity`; the accept transaction is the hard check.
+
+**Why:** the brief recommends sequential offers. Reserving capacity on offer would waste capacity while riders ignore offers.
+
+## D7. Decline, expiry, retry and radius expansion
+- A decline or expiry moves dispatch to the next nearest eligible rider immediately.
+- A rider who declined or let an offer expire is skipped for that order until all other candidates are exhausted.
+- If no rider is eligible within `DISPATCH_RADIUS_KM` (5 km), the search widens to `DISPATCH_MAX_RADIUS_KM` (10 km).
+- If there is still no candidate, the order is set to `dispatch_status = NO_RIDER` and retried by a periodic sweep (every 5 s) until a rider frees up. Tracking and support report "no rider assigned yet" honestly.
+
+## D8. Assigned rider goes offline
+**Decision:** the assignment is kept, because the rider may be in a tunnel or a dead zone. Tracking marks the location as stale, and support says the latest location is stale and gives its age. An admin can cancel or reassign (reassignment is future work). **Why:** automatic reassignment could put the food with two riders.
+
+## D9. Online and offline
+**Decision:** a rider is online if their last ping arrived within `RIDER_OFFLINE_SECONDS` (60 s), measured by server time. Client timestamps are ignored. Each ping writes Redis only, in one pipelined round trip. A sweep marks riders `OFFLINE` in Postgres for ops visibility, but dispatch reads freshness from Redis directly.
+
+## D10. Location history
+**Decision:** not stored in v1. Only the current position lives in Redis. **Why:** nothing in the scope reads history, and writing 20 pings/s to Postgres for no reader is waste. **Future:** sample one point every 30 s per active delivery into a partitioned table, with 7-day retention.
+
+## D11. ETA
+**Decision:**
+- Before pickup: `(haversine(rider -> restaurant) + haversine(restaurant -> customer)) / 20 km/h`, plus 2 minutes for pickup handling.
+- After pickup: `haversine(rider -> customer) / 20 km/h`.
+- The result is rounded up to whole minutes and labelled `straight_line_estimate`.
+
+**Limitation:** straight-line distance underestimates road distance (usually by 1.2–1.4x) and ignores traffic. A routing API would replace this.
+
+## D12. Tracking authorisation and replay
+**Decision:** only the owning customer and admins may subscribe. The token is accepted via the `Authorization` header or `?token=`, because browser `EventSource` can't set headers. Events are stored in a capped Redis Stream per order (the last 500 events, deleted 1 hour after delivery), so `Last-Event-ID` reconnects replay only missed events. A heartbeat comment is sent every 15 s.
+
+## D13. AI support scope
+**Decision:** the LLM only phrases facts returned by authorised tools: `get_order`, `get_order_status`, `get_assigned_rider`, `get_latest_rider_location`, `get_dispatch_history`, `get_eta`. Delay classification is deterministic code, not the LLM. If the LLM is unavailable, times out, or states a status that contradicts the tools, a deterministic template answer is returned. Questions outside order support get a polite scope message.
+
+## D14. Process topology
+**Decision:** one worker process with embedded beat (`worker -B`). **Why:** a single instance is cheaper and simpler, and every scheduled task is idempotent. **Limitation:** beat must run in exactly one instance. To scale workers horizontally, move beat to its own service.
+
+## D15. Validation status code
+**Decision:** schema validation failures return `422 VALIDATION_ERROR`, which is FastAPI's native behaviour and matches the OpenAPI docs. Malformed protocol-level input (missing `Idempotency-Key`, unparsable signature header) returns `400`.

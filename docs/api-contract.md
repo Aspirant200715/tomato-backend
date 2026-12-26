@@ -1,0 +1,89 @@
+# API contract
+
+Interactive OpenAPI docs: `GET /docs` (raw schema at `/openapi.json`).
+
+Authentication is `Authorization: Bearer <JWT>`. Tokens come from `POST /api/auth/login` or `POST /api/eval/actors`.
+
+## Error format
+
+Every error response has this shape:
+
+```json
+{"error": {"code": "ORDER_NOT_FOUND", "message": "Order was not found.", "details": {}}}
+```
+
+| Status | Meaning |
+|---|---|
+| 400 | Malformed input (for example, missing `Idempotency-Key`) |
+| 401 | Missing or invalid token, or invalid webhook signature |
+| 403 | Authenticated but not allowed (wrong role or not the owner) |
+| 404 | Resource not found, or not visible to the caller |
+| 409 | State, idempotency or concurrency conflict |
+| 422 | Request body or parameter validation failed (`VALIDATION_ERROR`) |
+| 429 | Rate limited (`Retry-After` header) |
+| 503 | A dependency (Postgres or Redis) is unavailable |
+
+## Evaluator contracts (kept exactly)
+
+### `POST /api/eval/actors`
+Enabled only when `ENABLE_EVAL_ACTORS=true`; otherwise it returns 404.
+
+```json
+{"riders": 5, "restaurants": 2, "customers": 5, "near": {"lat": 12.9716, "lng": 77.5946}, "rider_capacity": 2}
+```
+
+Response `201`:
+
+```json
+{"riders": [{"id": "...", "token": "...", "capacity": 2}],
+ "restaurants": [{"id": "...", "token": "..."}],
+ "customers": [{"id": "...", "token": "..."}]}
+```
+
+Riders and restaurants are created within about 1 km of `near`. Riders get an initial location so they are dispatchable right away.
+
+### `GET /api/riders/{id}/offers`
+Returns `{"offers": [{"offer_id": "...", "order_id": "..."}]}`: the rider's own pending, unexpired offers.
+
+### `POST /api/payments/webhook`
+Body: `{"id": "evt_...", "type": "payment.succeeded", "data": {"order_id": "...", "amount": 12345}}`.
+
+Header: `X-Signature: t=<unix seconds>,v1=<hex HMAC-SHA256(secret, "<t>.<raw body>")>`.
+
+### Order JSON
+Always contains `id`, `status` and `total`.
+
+## Endpoints
+
+The request and response details below are finalised per phase; `/docs` is authoritative for the running build.
+
+| Method | Path | Role | Notes |
+|---|---|---|---|
+| GET | `/health` | public | liveness |
+| GET | `/health/ready` | public | Postgres, Redis and worker checks; 503 when degraded |
+| POST | `/api/auth/register` | public | creates a CUSTOMER, RESTAURANT or RIDER account |
+| POST | `/api/auth/login` | public | returns `{"access_token", "token_type", "role", "actor_id"}` |
+| POST | `/api/orders` | CUSTOMER | `Idempotency-Key` header required |
+| GET | `/api/orders/{id}` | owner customer, owning restaurant, assigned rider, ADMIN | |
+| POST | `/api/orders/{id}/status` | per state machine | body `{"status": "ACCEPTED"}` |
+| POST | `/api/riders/{id}/location` | RIDER (self) | body `{"lat", "lng"}` |
+| GET | `/api/riders/{id}/offers` | RIDER (self) | evaluator shape |
+| POST | `/api/riders/{id}/offers/{offerId}/accept` | RIDER (self) | atomic |
+| POST | `/api/riders/{id}/offers/{offerId}/decline` | RIDER (self) | moves to the next rider |
+| GET | `/api/orders/{id}/track` | owner customer, ADMIN | SSE; token by header or `?token=` |
+| POST | `/api/payments/webhook` | provider (HMAC) | |
+| POST | `/api/support/ask` | CUSTOMER (owner), ADMIN | `{"order_id", "question"}` |
+| GET | `/api/support/delays` | ADMIN | delay classification of active orders |
+| POST | `/api/eval/actors` | public, flag-gated | evaluator fixtures |
+
+## SSE events (`/api/orders/{id}/track`)
+
+```
+event: snapshot   data: {"order_id", "status", "rider", "location", "eta"}
+event: location   data: {"lat", "lng", "observed_at"}
+event: eta        data: {"eta_minutes", "method": "straight_line_estimate"}
+event: status     data: {"status"}
+: heartbeat       (comment line every 15 s)
+```
+
+Each event has an `id`. On reconnect, send `Last-Event-ID` to replay the events that were missed.
