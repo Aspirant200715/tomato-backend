@@ -93,6 +93,13 @@ How replay and forgery are handled:
 ## D12. Tracking authorisation and replay
 **Decision:** only the owning customer and admins may subscribe. The token is accepted via the `Authorization` header or `?token=`, because browser `EventSource` can't set headers. Events are stored in a capped Redis Stream per order (the last 500 events, deleted 1 hour after delivery), so `Last-Event-ID` reconnects replay only missed events. A heartbeat comment is sent every 15 s.
 
+**Implementation:**
+- **Ping path:** fan-out happens on the ping path. Each ping checks Redis for the orders this rider is delivering (`rider:{id}:orders`) and appends `location` and `eta` events to those orders' streams only. A rider with no active delivery adds zero stream writes.
+- **Accept:** the accept request registers the rider for tracking right after its commit, so the very next ping is published. The outbox then publishes the assignment status event.
+- **Status events** name the transition they report (for example, the `to` of `ACCEPTED`), even if the order has moved on by the time the outbox publishes them.
+- **Connections:** the SSE handler releases its database connection before streaming. It reads Redis with `XREAD BLOCK` of 4 s (below the client socket timeout) and checks for client disconnects on every loop.
+- **Scaling limit:** each open stream holds one pooled Redis connection while blocked. At high fan-out, a single subscriber per API process should multiplex the streams.
+
 ## D13. AI support scope
 **Decision:** the LLM only phrases facts returned by authorised tools: `get_order`, `get_order_status`, `get_assigned_rider`, `get_latest_rider_location`, `get_dispatch_history`, `get_eta`. Delay classification is deterministic code, not the LLM. If the LLM is unavailable, times out, or states a status that contradicts the tools, a deterministic template answer is returned. Questions outside order support get a polite scope message.
 
