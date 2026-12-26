@@ -5,12 +5,17 @@ from typing import Any
 from celery import Celery
 from celery.signals import worker_process_init
 
+import app.models  # noqa: F401  (register every ORM mapper so foreign keys resolve in workers)
 from app.config import get_settings
 from app.core.logging import configure_logging
 
 settings = get_settings()
 
-celery_app = Celery("tomato_live", broker=settings.celery_broker_url, include=["app.workers.tasks"])
+celery_app = Celery(
+    "tomato_live",
+    broker=settings.celery_broker_url,
+    include=["app.workers.tasks", "app.workers.outbox_tasks", "app.workers.dispatch_tasks"],
+)
 celery_app.conf.update(
     task_acks_late=True,  # a job is re-delivered if the worker dies mid-task
     task_reject_on_worker_lost=True,
@@ -23,8 +28,15 @@ celery_app.conf.update(
     broker_connection_retry_on_startup=True,
     broker_transport_options={"visibility_timeout": 300},
     worker_hijack_root_logger=False,
+    worker_redirect_stdouts=False,  # our JSON handler writes to stdout directly
     beat_schedule={
         "worker-heartbeat": {"task": "app.workers.tasks.heartbeat", "schedule": 10.0},
+        "publish-outbox": {"task": "app.workers.outbox_tasks.publish_outbox", "schedule": 1.0},
+        "dispatch-sweep": {"task": "app.workers.dispatch_tasks.dispatch_sweep", "schedule": 2.0},
+        "cleanup-idempotency": {
+            "task": "app.workers.tasks.cleanup_idempotency_records",
+            "schedule": 3600.0,
+        },
         "sweep-offline-riders": {
             "task": "app.workers.tasks.sweep_offline_riders",
             "schedule": 10.0,

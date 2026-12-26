@@ -192,3 +192,31 @@ async def test_redis_unavailable_returns_503(client, actors, monkeypatch):
     assert r.status_code == 503
     assert r.json()["error"]["code"] == "SERVICE_UNAVAILABLE"
     assert r.headers["retry-after"] == "5"
+
+
+async def test_stale_riders_cannot_crowd_out_fresh_ones(client, actors):
+    """Many silent riders nearer than a fresh one must not hide it from a bounded search."""
+    redis = get_redis()
+    for i in range(150):  # stale riders right at the search point
+        member = f"00000000-0000-0000-0000-{i:012d}"
+        await redis.geoadd(GEO_KEY, (NEAR["lng"], NEAR["lat"], member))
+        await redis.zadd(LAST_SEEN_KEY, {member: time.time() - 300})
+    fresh = actors["riders"][0]
+    await _ping(client, fresh, NEAR["lat"] + 0.02, NEAR["lng"])  # ~2 km away
+
+    async with SessionLocal() as s:
+        await mark_stale_offline(s, redis)  # the sweep evicts silent riders from the GEO set
+    found = await locations.nearby_fresh(redis, NEAR["lat"], NEAR["lng"], 5)
+    assert fresh["id"] in {str(c.rider_id) for c in found}
+    assert await redis.zcard(GEO_KEY) == 3  # only the online riders remain searchable
+
+
+async def test_last_known_position_survives_eviction(client, actors):
+    rider = actors["riders"][0]
+    await _ping(client, rider, 12.95, 77.61)
+    await _backdate(rider["id"], 120)
+    async with SessionLocal() as s:
+        await mark_stale_offline(s, get_redis())
+    loc = await locations.get_location(get_redis(), UUID(rider["id"]))
+    assert loc is not None and not loc.fresh
+    assert loc.lat == pytest.approx(12.95, abs=1e-4)

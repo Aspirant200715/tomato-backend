@@ -2,11 +2,12 @@ from datetime import UTC, datetime
 from uuid import UUID
 
 from redis.asyncio import Redis
-from sqlalchemy import select, update
+from sqlalchemy import func, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.exceptions import Forbidden, NotFound
 from app.core.security import Principal, Role
+from app.modules.dispatch.models import OfferStatus, RiderOffer
 from app.modules.riders import locations
 from app.modules.riders.locations import Candidate
 from app.modules.riders.models import Rider, RiderStatus
@@ -60,15 +61,22 @@ async def eligible_candidates(
     ids = [c.rider_id for c in candidates if c.rider_id not in exclude]
     if not ids:
         return []
+    pending = (
+        select(func.count())
+        .where(RiderOffer.rider_id == Rider.id, RiderOffer.status == OfferStatus.PENDING)
+        .correlate(Rider)
+        .scalar_subquery()
+    )
+    # Pending offers count against capacity so a rider is never offered more than they can take.
     rows = await session.execute(
-        select(Rider.id).where(Rider.id.in_(ids), Rider.active_load < Rider.capacity)
+        select(Rider.id).where(Rider.id.in_(ids), Rider.active_load + pending < Rider.capacity)
     )
     spare = {r for (r,) in rows}
     return [c for c in candidates if c.rider_id in spare]
 
 
 async def mark_stale_offline(session: AsyncSession, redis: Redis) -> int:
-    stale = await locations.stale_riders(redis)
+    stale = await locations.evict_stale(redis)
     if not stale:
         return 0
     result = await session.execute(

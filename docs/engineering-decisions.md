@@ -62,6 +62,13 @@ How replay and forgery are handled:
 - If no rider is eligible within `DISPATCH_RADIUS_KM` (5 km), the search widens to `DISPATCH_MAX_RADIUS_KM` (10 km).
 - If there is still no candidate, the order is set to `dispatch_status = NO_RIDER` and retried by a periodic sweep (every 5 s) until a rider frees up. Tracking and support report "no rider assigned yet" honestly.
 
+**Implementation details:**
+- **Where dispatch starts:** the READY transition writes an outbox row and kicks the publisher. In local runs the first offer arrived about 0.2 s after READY. A 1 s periodic publisher and a 2 s sweep act as safety nets: they expire due offers and re-dispatch READY orders that have no live offer and no rider.
+- **Expiry:** each offer gets a delayed expiry job that fires 0.5 s after its deadline. The job only changes `PENDING -> EXPIRED` when the database clock says the deadline has passed, so a job that fires early does nothing.
+- **Late accept:** the accept transaction claims the offer with `UPDATE ... WHERE status = 'PENDING' AND expires_at > clock_timestamp()`. If that matches 0 rows while we hold the lock, the offer is settled as `EXPIRED` in the same transaction, and the order is re-dispatched at once.
+- **Deadlocks:** dispatch locks the order, then tries riders nearest first. Each order sees its candidates in a different order, so waiting for rider locks could deadlock, and a randomised load test did reproduce one. Dispatch therefore takes rider locks with `SKIP LOCKED` and never waits. A rider locked by another transaction is skipped for this attempt. Accept and close, which do wait, always lock order, then rider, then offer.
+- **Bounded search:** riders who go silent are evicted from the dispatch GEO set by the offline sweep, so a nearest-100 search can't fill up with stale riders. Last known positions live in a separate GEO set that is only read for "last seen" answers.
+
 ## D8. Assigned rider goes offline
 **Decision:** the assignment is kept, because the rider may be in a tunnel or a dead zone. Tracking marks the location as stale, and support says the latest location is stale and gives its age. An admin can cancel or reassign (reassignment is future work). **Why:** automatic reassignment could put the food with two riders.
 
