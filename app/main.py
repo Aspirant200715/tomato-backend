@@ -9,7 +9,10 @@ from app.core.logging import configure_logging
 from app.core.middleware import RequestContextMiddleware
 from app.database import engine
 from app.integrations.redis import close_redis
+from app.modules.auth.router import router as auth_router
+from app.modules.eval.router import router as eval_router
 from app.modules.health.router import router as health_router
+from app.modules.orders.router import router as orders_router
 
 
 @asynccontextmanager
@@ -30,10 +33,14 @@ def create_app() -> FastAPI:
             '`{"error": {"code", "message", "details"}}`.'
         ),
         lifespan=lifespan,
+        swagger_ui_parameters={"persistAuthorization": True},
     )
     app.add_middleware(RequestContextMiddleware)
     register_exception_handlers(app)
     app.include_router(health_router)
+    app.include_router(auth_router)
+    app.include_router(orders_router)
+    app.include_router(eval_router)
     return app
 
 
