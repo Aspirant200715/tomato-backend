@@ -66,9 +66,11 @@ Signing example, using a local test secret:
 
 ```python
 import hashlib, hmac, json, time
+
 secret = "whsec_local_dev"
-body = json.dumps({"id": "evt_1", "type": "payment.succeeded",
-                   "data": {"order_id": "<id>", "amount": 24000}}).encode()
+body = json.dumps(
+    {"id": "evt_1", "type": "payment.succeeded", "data": {"order_id": "<id>", "amount": 24000}}
+).encode()
 t = int(time.time())
 sig = hmac.new(secret.encode(), f"{t}.".encode() + body, hashlib.sha256).hexdigest()
 headers = {"X-Signature": f"t={t},v1={sig}", "Content-Type": "application/json"}
