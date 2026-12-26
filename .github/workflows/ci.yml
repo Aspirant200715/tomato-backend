@@ -37,7 +37,7 @@ jobs:
       - name: Format
         run: uv run ruff format --check .
       - name: Types
-        run: uv run mypy app
+        run: uv run mypy app scripts
       - name: Tests
         run: uv run pytest -q
       - name: Migrations are complete (no pending autogenerate diff)
