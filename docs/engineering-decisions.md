@@ -103,6 +103,32 @@ How replay and forgery are handled:
 ## D13. AI support scope
 **Decision:** the LLM only phrases facts returned by authorised tools: `get_order`, `get_order_status`, `get_assigned_rider`, `get_latest_rider_location`, `get_dispatch_history`, `get_eta`. Delay classification is deterministic code, not the LLM. If the LLM is unavailable, times out, or states a status that contradicts the tools, a deterministic template answer is returned. Questions outside order support get a polite scope message.
 
+**How an answer is produced:**
+1. The order is authorised before anything runs: the owner customer or an admin, otherwise `404`.
+2. Facts are gathered once, with the same services the API uses.
+3. The model gets six tools, each bound to that order id. A tool call naming any other order returns `not_authorized`, so a prompt injection can't read other data.
+4. The first turn uses `tool_choice: "required"`, so the model reads real data before answering. If the provider rejects a turn because no tool was called, the turn is retried with `auto`.
+5. A no-tool answer is accepted only if it is a pure scope decline, meaning it states nothing about the order. Otherwise the model is nudged once to use the tools, and then the deterministic answer is used.
+6. Every final answer passes a grounding guard:
+   - a claimed status (delivered, cancelled, picked up or on the way) must match the real status, with negations allowed;
+   - no rider may be mentioned when none is assigned;
+   - any number of minutes must be within ±25 % (at least 2 min) of the computed ETA.
+7. The response reports `source: "llm"` or `"fallback"`, the tools used, the delay classification and the facts, so every answer can be audited.
+
+**Model and quota:**
+- **Models:** Groq `openai/gpt-oss-120b`, then `openai/gpt-oss-20b`, then `qwen/qwen3.8-27b`. Each model has its own free-tier quota: about 10 requests/min, 8k tokens/min and 100 requests/day. A model that returns `429` is skipped until its `retry-after` time.
+- **Capacity:** one question costs 2–3 calls, so the chain handles roughly 100–150 grounded LLM answers a day. Beyond that, answers come from the deterministic template, which uses the same facts and is always correct.
+- **Measured:** about 0.7–2.5 s per answer.
+
+**Delay classification** is rule-based and never decided by the LLM:
+- `PREPARATION_DELAY`: paid but not accepted within 10 min, or accepted more than 25 min ago and not READY.
+- `NO_RIDER_AVAILABLE`: READY with `NO_RIDER`, or still unassigned 3 min after READY.
+- `OFFER_TIMEOUTS`: 2 or more expired or declined offers.
+- `STALE_RIDER_LOCATION`: the assigned rider's location is older than 60 s, or missing.
+- `ROUTE_DELAY`: picked up more than 40 min ago.
+
+Ops see every active order's classification at `GET /api/support/delays` (admin only).
+
 ## D14. Process topology
 **Decision:** one worker process with embedded beat (`worker -B`). **Why:** a single instance is cheaper and simpler, and every scheduled task is idempotent. **Limitation:** beat must run in exactly one instance. To scale workers horizontally, move beat to its own service.
 

@@ -167,6 +167,28 @@ A rider whose last ping is more than 60 s old is offline: it is excluded from di
 
 `GET /api/orders/{id}` exposes `dispatch_status`, which is one of `NOT_STARTED`, `SEARCHING`, `OFFERED`, `ASSIGNED`, `NO_RIDER` or `CLOSED`. `NO_RIDER` is the honest "no rider assigned yet" state, and the order is retried automatically.
 
+## AI support
+
+`POST /api/support/ask`, with the owner customer's or an admin's token:
+
+```json
+{"order_id": "...", "question": "Where is my order?"}
+```
+
+```json
+{"order_id": "...", "question": "Where is my order?",
+ "answer": "Your order is ready at the restaurant. No rider has been assigned yet; we're finding one.",
+ "source": "llm", "fallback_reason": null,
+ "tools_used": ["get_order_status", "get_assigned_rider"],
+ "delay": {"primary": "NO_RIDER_AVAILABLE", "reasons": ["NO_RIDER_AVAILABLE"], "evidence": {...}},
+ "facts": {"status": "READY", "dispatch_status": "NO_RIDER", "rider": {"assigned": false, ...},
+           "location": {"available": false, "reason": "no_rider_assigned"}, "eta": {...}}}
+```
+
+The tools, with exactly these names, are `get_order`, `get_order_status`, `get_assigned_rider`, `get_latest_rider_location`, `get_dispatch_history` and `get_eta`.
+
+`GET /api/support/delays` (admin only) returns `{"summary": {"NO_RIDER_AVAILABLE": 3, ...}, "orders": [{"order_id", "status", "primary", "reasons", "evidence"}]}`.
+
 ## Live tracking (SSE)
 
 `GET /api/orders/{id}/track` streams events to the owning customer or an admin. Other related roles get `403 TRACKING_FORBIDDEN`, and unrelated callers get `404`.
