@@ -3,7 +3,7 @@ from collections.abc import Coroutine
 from typing import Any
 
 from celery import Celery
-from celery.signals import worker_process_init
+from celery.signals import task_failure, worker_process_init
 
 import app.models  # noqa: F401  (register every ORM mapper so foreign keys resolve in workers)
 from app.config import get_settings
@@ -54,6 +54,13 @@ def _init_process(**_: Any) -> None:
     from app.database import engine
 
     engine.sync_engine.dispose(close=False)
+
+
+@task_failure.connect
+def _count_failure(**_: Any) -> None:
+    from app.core import metrics
+
+    run_async(metrics.incr(metrics.WORKER_FAILURES))
 
 
 def run_async[T](coro: Coroutine[Any, Any, T]) -> T:
