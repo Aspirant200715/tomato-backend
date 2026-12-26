@@ -113,3 +113,25 @@ async def pay(client, order: dict, event_id: str | None = None):
     r = await client.post("/api/payments/webhook", content=raw, headers=headers)
     assert r.status_code == 200, r.text
     return r
+
+
+async def ready_order(client, customer, restaurant, **overrides) -> dict:
+    """Place, pay, accept and mark READY: the order is now waiting for dispatch."""
+    order = await place_order(client, customer, restaurant, **overrides)
+    await pay(client, order)
+    headers = bearer(restaurant["token"])
+    for status in ("ACCEPTED", "READY"):
+        r = await client.post(
+            f"/api/orders/{order['id']}/status", json={"status": status}, headers=headers
+        )
+        assert r.status_code == 200, r.text
+    return order
+
+
+async def ping(client, rider, lat, lng):
+    r = await client.post(
+        f"/api/riders/{rider['id']}/location",
+        json={"lat": lat, "lng": lng},
+        headers=bearer(rider["token"]),
+    )
+    assert r.status_code == 200, r.text

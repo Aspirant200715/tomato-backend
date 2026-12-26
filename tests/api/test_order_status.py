@@ -132,9 +132,10 @@ async def test_terminal_state_is_final(client, ctx):
     assert r.json()["error"]["code"] == "INVALID_TRANSITION"
 
 
-async def test_admin_can_drive_full_lifecycle(client, ctx):
+async def test_pickup_requires_an_assigned_rider(client, ctx):
     await pay(client, ctx["order"])
-    for status in ("ACCEPTED", "READY", "PICKED_UP", "DELIVERED"):
-        r = await _set(client, ctx, "admin", status)
-        assert r.status_code == 200, (status, r.text)
-    assert r.json()["status"] == "DELIVERED"
+    for status in ("ACCEPTED", "READY"):
+        assert (await _set(client, ctx, "admin", status)).status_code == 200
+    r = await _set(client, ctx, "admin", "PICKED_UP")
+    assert r.status_code == 409
+    assert r.json()["error"]["code"] == "NO_RIDER_ASSIGNED"
