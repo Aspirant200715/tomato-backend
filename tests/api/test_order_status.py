@@ -3,7 +3,7 @@ from sqlalchemy import select
 
 from app.core.outbox import OutboxEvent
 from app.database import SessionLocal
-from tests.helpers import admin_token, bearer, make_actors, mark_paid, place_order, status_events
+from tests.helpers import admin_token, bearer, make_actors, pay, place_order, status_events
 
 
 @pytest.fixture
@@ -31,7 +31,7 @@ async def _set(client, ctx, actor: str, status: str):
 
 
 async def test_restaurant_flow_writes_events_and_outbox(client, ctx):
-    await mark_paid(ctx["order"]["id"])
+    await pay(client, ctx["order"])
     r = await _set(client, ctx, "restaurant", "ACCEPTED")
     assert r.status_code == 200 and r.json()["status"] == "ACCEPTED"
     r = await _set(client, ctx, "restaurant", "READY")
@@ -57,7 +57,7 @@ async def test_accept_requires_payment(client, ctx):
 
 
 async def test_illegal_skip_is_rejected(client, ctx):
-    await mark_paid(ctx["order"]["id"])
+    await pay(client, ctx["order"])
     r = await _set(client, ctx, "restaurant", "READY")
     assert r.status_code == 409
     err = r.json()["error"]
@@ -66,7 +66,7 @@ async def test_illegal_skip_is_rejected(client, ctx):
 
 
 async def test_customer_cannot_accept(client, ctx):
-    await mark_paid(ctx["order"]["id"])
+    await pay(client, ctx["order"])
     r = await _set(client, ctx, "customer", "ACCEPTED")
     assert r.status_code == 403
     assert r.json()["error"]["code"] == "TRANSITION_FORBIDDEN"
@@ -78,14 +78,14 @@ async def test_unknown_status_value(client, ctx):
 
 
 async def test_other_restaurant_and_customer_see_404(client, ctx):
-    await mark_paid(ctx["order"]["id"])
+    await pay(client, ctx["order"])
     for actor in ("other_restaurant", "other_customer", "rider"):
         r = await _set(client, ctx, actor, "CANCELLED")
         assert r.status_code == 404, actor
 
 
 async def test_duplicate_transition_is_idempotent(client, ctx):
-    await mark_paid(ctx["order"]["id"])
+    await pay(client, ctx["order"])
     first = await _set(client, ctx, "restaurant", "ACCEPTED")
     again = await _set(client, ctx, "restaurant", "ACCEPTED")
     assert first.status_code == again.status_code == 200
@@ -101,14 +101,14 @@ async def test_customer_cancels_placed(client, ctx):
 
 
 async def test_customer_cannot_cancel_after_acceptance(client, ctx):
-    await mark_paid(ctx["order"]["id"])
+    await pay(client, ctx["order"])
     await _set(client, ctx, "restaurant", "ACCEPTED")
     r = await _set(client, ctx, "customer", "CANCELLED")
     assert r.status_code == 403
 
 
 async def test_paid_cancellation_flags_refund(client, ctx):
-    await mark_paid(ctx["order"]["id"])
+    await pay(client, ctx["order"])
     await _set(client, ctx, "restaurant", "ACCEPTED")
     r = await _set(client, ctx, "restaurant", "CANCELLED")
     assert r.status_code == 200
@@ -116,7 +116,7 @@ async def test_paid_cancellation_flags_refund(client, ctx):
 
 
 async def test_only_admin_cancels_ready(client, ctx):
-    await mark_paid(ctx["order"]["id"])
+    await pay(client, ctx["order"])
     await _set(client, ctx, "restaurant", "ACCEPTED")
     await _set(client, ctx, "restaurant", "READY")
     assert (await _set(client, ctx, "restaurant", "CANCELLED")).status_code == 403
@@ -133,7 +133,7 @@ async def test_terminal_state_is_final(client, ctx):
 
 
 async def test_admin_can_drive_full_lifecycle(client, ctx):
-    await mark_paid(ctx["order"]["id"])
+    await pay(client, ctx["order"])
     for status in ("ACCEPTED", "READY", "PICKED_UP", "DELIVERED"):
         r = await _set(client, ctx, "admin", status)
         assert r.status_code == 200, (status, r.text)
