@@ -18,10 +18,11 @@ Correctness under concurrency comes first. PostgreSQL constraints and row locks 
 | M2 Order state machine and idempotent creation | done |
 | M6 Signed payment webhook | done |
 | M3 Rider locations (Redis GEO, 60 s offline) | done |
-| M4 Async dispatch, 30 s offers, concurrency safety | planned (#5) |
+| M4 Async dispatch, 30 s offers, concurrency safety | done |
 | M5 Live tracking (SSE) and ETA | planned (#6) |
 | M7 AI support with tool calls | planned (#7) |
-| G1/G2 Race tests and simulator | planned (#5, #8) |
+| G1 Integration tests for dispatch races | done |
+| G2 Simulator (200 orders, 100 moving riders) | planned (#8) |
 | Bonus: rate limiting, batching, surge | planned (#9) |
 
 ## Tech stack

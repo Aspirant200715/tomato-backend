@@ -157,6 +157,16 @@ Errors:
 
 A rider whose last ping is more than 60 s old is offline: it is excluded from dispatch and its location is reported as stale.
 
+## Offers and dispatch
+
+| Endpoint | Success | Errors |
+|---|---|---|
+| `GET /api/riders/{id}/offers` | `{"offers": [{"offer_id", "order_id"}]}` with the rider's own pending, unexpired offers | `403 RIDER_MISMATCH` |
+| `POST /api/riders/{id}/offers/{offerId}/accept` | `{"status": "ACCEPTED", "offer_id", "order_id", "rider_id", "assignment_id"}` | `404 OFFER_NOT_FOUND` (not this rider's offer), `409 OFFER_EXPIRED`, `409 OFFER_NOT_PENDING`, `409 ORDER_ALREADY_ASSIGNED`, `409 ORDER_NOT_AVAILABLE`, `409 RIDER_AT_CAPACITY`, `409 RIDER_OFFLINE` |
+| `POST /api/riders/{id}/offers/{offerId}/decline` | `{"status": "DECLINED", "offer_id", "order_id"}`; the next rider is offered immediately | `404`, `409 OFFER_NOT_PENDING` / `OFFER_EXPIRED` |
+
+`GET /api/orders/{id}` exposes `dispatch_status`, which is one of `NOT_STARTED`, `SEARCHING`, `OFFERED`, `ASSIGNED`, `NO_RIDER` or `CLOSED`. `NO_RIDER` is the honest "no rider assigned yet" state, and the order is retried automatically.
+
 ## SSE events (`/api/orders/{id}/track`)
 
 ```
