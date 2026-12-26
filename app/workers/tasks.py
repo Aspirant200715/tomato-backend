@@ -1,8 +1,13 @@
+import logging
 import time
 
+from app.database import SessionLocal
 from app.integrations.redis import get_redis
+from app.modules.riders import locations
+from app.modules.riders.service import mark_stale_offline
 from app.workers.celery_app import celery_app, run_async
 
+logger = logging.getLogger("app.workers")
 HEARTBEAT_KEY = "worker:heartbeat"
 
 
@@ -14,3 +19,19 @@ def heartbeat() -> None:
         await get_redis().set(HEARTBEAT_KEY, int(time.time()), ex=60)
 
     run_async(_beat())
+
+
+@celery_app.task(name="app.workers.tasks.sweep_offline_riders")
+def sweep_offline_riders() -> None:
+    """Mirror Redis freshness into riders.status and forget long-silent positions. Idempotent."""
+
+    async def _sweep() -> tuple[int, int]:
+        redis = get_redis()
+        async with SessionLocal() as session:
+            marked = await mark_stale_offline(session, redis)
+        purged = await locations.purge_expired_positions(redis)
+        return marked, purged
+
+    marked, purged = run_async(_sweep())
+    if marked or purged:
+        logger.info("offline_sweep", extra={"marked_offline": marked, "purged": purged})

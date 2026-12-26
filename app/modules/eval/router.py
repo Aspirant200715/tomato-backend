@@ -9,13 +9,16 @@ from app.config import get_settings
 from app.core.exceptions import NotFound
 from app.core.security import UNUSABLE_PASSWORD, Principal, Role, create_access_token
 from app.dependencies import Session
+from app.integrations.redis import get_redis
 from app.modules.auth.models import User
 from app.modules.orders.schemas import GeoPoint
 from app.modules.restaurants.models import Restaurant
-from app.modules.riders.models import Rider
+from app.modules.riders import locations
+from app.modules.riders.models import Rider, RiderStatus
 
 router = APIRouter(prefix="/api/eval", tags=["evaluation"])
 SPREAD_KM = 1.0
+RIDER_SPREAD_KM = 1.5
 _rng = random.SystemRandom()
 
 
@@ -93,10 +96,18 @@ async def create_actors(body: EvalActorsRequest, session: Session) -> EvalActors
         restaurants.append(
             Restaurant(user_id=u.id, name=u.name, latitude=spot.lat, longitude=spot.lng)
         )
-    riders = [Rider(user_id=u.id, name=u.name, capacity=body.rider_capacity) for u in rider_users]
+    riders = [
+        Rider(user_id=u.id, name=u.name, capacity=body.rider_capacity, status=RiderStatus.ONLINE)
+        for u in rider_users
+    ]
     session.add_all(restaurants + riders)
     await session.flush()
     await session.commit()
+    # Initial positions near `near`, so riders are dispatchable before their first ping.
+    # They go offline after RIDER_OFFLINE_SECONDS unless they start pinging.
+    for rider in riders:
+        spot = jitter(body.near, RIDER_SPREAD_KM)
+        await locations.record_ping(get_redis(), rider.id, spot.lat, spot.lng)
 
     def token(user: User, role: Role, actor_id: UUID) -> str:
         return create_access_token(Principal(user_id=user.id, role=role, actor_id=actor_id))

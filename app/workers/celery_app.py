@@ -25,6 +25,10 @@ celery_app.conf.update(
     worker_hijack_root_logger=False,
     beat_schedule={
         "worker-heartbeat": {"task": "app.workers.tasks.heartbeat", "schedule": 10.0},
+        "sweep-offline-riders": {
+            "task": "app.workers.tasks.sweep_offline_riders",
+            "schedule": 10.0,
+        },
     },
 )
 
