@@ -247,6 +247,6 @@ async def transition_order(
         payload={"order_id": str(order.id), "from": current, "to": target},
     )
     await session.commit()
-    if target == OrderStatus.READY:
-        await queue.kick_outbox_async()  # dispatch within milliseconds, not on the next poll
+    # Publish now (dispatch for READY, tracking events for every change), not on the next poll.
+    await queue.kick_outbox_async()
     return order

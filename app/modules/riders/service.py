@@ -12,6 +12,7 @@ from app.modules.riders import locations
 from app.modules.riders.locations import Candidate
 from app.modules.riders.models import Rider, RiderStatus
 from app.modules.riders.schemas import LocationAck, LocationPing
+from app.modules.tracking import stream as tracking_stream
 
 
 class RiderNotFound(NotFound):
@@ -32,6 +33,7 @@ async def ingest_ping(
 ) -> LocationAck:
     ensure_self(principal, rider_id)
     result = await locations.record_ping(redis, rider_id, ping.lat, ping.lng)
+    await tracking_stream.on_rider_ping(redis, rider_id, ping.lat, ping.lng, result.observed_at)
     if result.came_online:
         # Rare path (first ping after silence): mirror status to Postgres for ops visibility.
         updated = await session.execute(
