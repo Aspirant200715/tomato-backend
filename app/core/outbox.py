@@ -1,8 +1,9 @@
+from collections.abc import Callable
 from datetime import datetime
 from typing import Any
 from uuid import UUID
 
-from sqlalchemy import BigInteger, DateTime, Identity, Index, String, text
+from sqlalchemy import BigInteger, DateTime, Identity, Index, String, func, select, text
 from sqlalchemy.dialects.postgresql import JSONB
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import Mapped, mapped_column
@@ -46,3 +47,29 @@ def add_outbox_event(
             payload=payload,
         )
     )
+
+
+async def publish_pending(
+    session: AsyncSession, route: Callable[[OutboxEvent], None], limit: int = 100
+) -> int:
+    """Claim unpublished events (SKIP LOCKED, so parallel publishers never double-claim),
+    hand each to `route`, and mark them published in the same transaction.
+
+    If routing or the commit fails, the rows stay unpublished and are retried: delivery is
+    at-least-once, which is why every consumer is idempotent.
+    """
+    events = (
+        await session.scalars(
+            select(OutboxEvent)
+            .where(OutboxEvent.published_at.is_(None))
+            .order_by(OutboxEvent.id)
+            .limit(limit)
+            .with_for_update(skip_locked=True)
+        )
+    ).all()
+    for event in events:
+        event.attempts += 1
+        route(event)
+        event.published_at = func.now()
+    await session.commit()
+    return len(events)

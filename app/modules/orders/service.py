@@ -6,9 +6,10 @@ from sqlalchemy import func, select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.core.exceptions import AppError, Conflict, NotFound
+from app.core.exceptions import AppError, Conflict, Forbidden, NotFound
 from app.core.outbox import add_outbox_event
 from app.core.security import Principal, Role
+from app.modules.dispatch import service as dispatch
 from app.modules.orders.models import IdempotencyRecord, Order, OrderEvent, OrderItem
 from app.modules.orders.schemas import GeoPoint, OrderCreate, OrderItemOut, OrderOut
 from app.modules.orders.state_machine import (
@@ -19,6 +20,7 @@ from app.modules.orders.state_machine import (
 )
 from app.modules.payments.models import Payment
 from app.modules.restaurants.models import Restaurant
+from app.workers import queue
 
 # Default drop-off when the client sends none: ~1.1 km north of the restaurant.
 DEFAULT_DROP_OFFSET_DEG = 0.01
@@ -152,7 +154,7 @@ async def create_order(
     return order, True
 
 
-def _relation(order: Order, principal: Principal) -> bool:
+async def _relation(session: AsyncSession, order: Order, principal: Principal) -> bool:
     """Whether the caller may see this order at all (otherwise it is reported as missing)."""
     match principal.role:
         case Role.ADMIN:
@@ -162,7 +164,7 @@ def _relation(order: Order, principal: Principal) -> bool:
         case Role.RESTAURANT:
             return order.restaurant_id == principal.actor_id
         case Role.RIDER:
-            return False  # extended once assignments exist (dispatch module)
+            return await dispatch.rider_is_related(session, order.id, principal.actor_id)
     return False
 
 
@@ -174,7 +176,7 @@ async def get_visible_order(
         stmt = stmt.with_for_update().execution_options(populate_existing=True)
     order = await session.scalar(stmt)
     # Hide existence from unrelated callers: 404, not 403.
-    if order is None or not _relation(order, principal):
+    if order is None or not await _relation(session, order, principal):
         raise OrderNotFound()
     return order
 
@@ -197,6 +199,13 @@ async def transition_order(
 
     check_transition(current, target, principal.role)
 
+    if target in (OrderStatus.PICKED_UP, OrderStatus.DELIVERED):
+        assignment = await dispatch.active_assignment(session, order.id)
+        if assignment is None:
+            raise Conflict("No rider is assigned to this order yet.", code="NO_RIDER_ASSIGNED")
+        if principal.role == Role.RIDER and assignment.rider_id != principal.actor_id:
+            raise Forbidden("Only the assigned rider can do this.", code="NOT_ASSIGNED_RIDER")
+
     if target == OrderStatus.ACCEPTED and order.payment_status != PaymentStatus.PAID:
         raise Conflict(
             "Order cannot be accepted until payment has succeeded.",
@@ -209,8 +218,13 @@ async def transition_order(
     if target == OrderStatus.READY:
         order.dispatch_status = DispatchStatus.SEARCHING
         order.ready_at = func.now()
+    elif target == OrderStatus.DELIVERED:
+        order.dispatch_status = DispatchStatus.CLOSED
+        await dispatch.close_assignment(session, order.id, completed=True)
     elif target == OrderStatus.CANCELLED:
         order.dispatch_status = DispatchStatus.CLOSED
+        await dispatch.cancel_pending_offers(session, order.id)
+        await dispatch.close_assignment(session, order.id, completed=False)
         if order.payment_status == PaymentStatus.PAID:
             order.payment_status = PaymentStatus.REFUND_REQUIRED
 
@@ -233,4 +247,6 @@ async def transition_order(
         payload={"order_id": str(order.id), "from": current, "to": target},
     )
     await session.commit()
+    if target == OrderStatus.READY:
+        await queue.kick_outbox_async()  # dispatch within milliseconds, not on the next poll
     return order
