@@ -167,14 +167,42 @@ A rider whose last ping is more than 60 s old is offline: it is excluded from di
 
 `GET /api/orders/{id}` exposes `dispatch_status`, which is one of `NOT_STARTED`, `SEARCHING`, `OFFERED`, `ASSIGNED`, `NO_RIDER` or `CLOSED`. `NO_RIDER` is the honest "no rider assigned yet" state, and the order is retried automatically.
 
-## SSE events (`/api/orders/{id}/track`)
+## Live tracking (SSE)
+
+`GET /api/orders/{id}/track` streams events to the owning customer or an admin. Other related roles get `403 TRACKING_FORBIDDEN`, and unrelated callers get `404`.
+
+The browser `EventSource` API can't set headers, so the token can be sent either as `Authorization: Bearer <token>` or as `?token=<token>`. To resume, send the `Last-Event-ID` header or `?last_event_id=`.
 
 ```
-event: snapshot   data: {"order_id", "status", "rider", "location", "eta"}
-event: location   data: {"lat", "lng", "observed_at"}
-event: eta        data: {"eta_minutes", "method": "straight_line_estimate"}
-event: status     data: {"status"}
-: heartbeat       (comment line every 15 s)
+retry: 3000
+
+id: 1798305678123-0
+event: snapshot
+data: {"order_id": "...", "status": "READY", "dispatch_status": "ASSIGNED", "payment_status": "PAID",
+       "rider": {"id": "...", "name": "...", "location": {"lat": 12.97, "lng": 77.59, "observed_at": "...",
+       "age_seconds": 2.1, "fresh": true}},
+       "eta": {"eta_minutes": 9, "method": "straight_line_estimate", "remaining_km": 2.6,
+               "stale_location": false, "reason": null}, "restaurant": {...}, "delivery": {...}, "updated_at": "..."}
+
+id: 1798305679001-0
+event: location
+data: {"lat": 12.971, "lng": 77.594, "observed_at": "2026-12-26T17:21:20+00:00"}
+
+event: eta
+data: {"eta_minutes": 8, "method": "straight_line_estimate", "remaining_km": 2.3, "stale_location": false, "reason": null}
+
+event: status
+data: {"status": "PICKED_UP", "dispatch_status": "ASSIGNED", "rider_id": "..."}
+
+: heartbeat
 ```
 
-Each event has an `id`. On reconnect, send `Last-Event-ID` to replay the events that were missed.
+- **`snapshot`** is sent first, so a late subscriber has the full state at once. `rider` is `null` until a rider is assigned. While it is `null`, `eta.eta_minutes` is `null` with `reason: "no_rider_assigned"`, so the stream never pretends a rider is on the way.
+- **`location`** is sent on every ping from the assigned rider, and only for that rider's active orders.
+- **`eta`** is sent whenever the estimated minute changes, and after every status change.
+- **`status`** is sent for every committed status change and for rider assignment. It is published through the outbox, so it is never sent for a change that rolled back.
+- **Heartbeat:** a comment line every 15 s keeps proxies from closing the connection.
+- **Reconnect:** if the `Last-Event-ID` is still in the stream's retained window (the last 500 events, kept for 6 hours), only the missed events are replayed. Otherwise a fresh snapshot is sent.
+- **End:** the stream closes after `DELIVERED` or `CANCELLED`, and in any case after 1 hour. The client reconnects with `Last-Event-ID`.
+
+`GET /api/orders/{id}/tracking` returns the same state as the `snapshot` event, as plain JSON.

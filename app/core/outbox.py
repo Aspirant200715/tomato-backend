@@ -1,4 +1,4 @@
-from collections.abc import Callable
+from collections.abc import Awaitable, Callable
 from datetime import datetime
 from typing import Any
 from uuid import UUID
@@ -50,7 +50,9 @@ def add_outbox_event(
 
 
 async def publish_pending(
-    session: AsyncSession, route: Callable[[OutboxEvent], None], limit: int = 100
+    session: AsyncSession,
+    route: Callable[[AsyncSession, OutboxEvent], Awaitable[None]],
+    limit: int = 100,
 ) -> int:
     """Claim unpublished events (SKIP LOCKED, so parallel publishers never double-claim),
     hand each to `route`, and mark them published in the same transaction.
@@ -69,7 +71,7 @@ async def publish_pending(
     ).all()
     for event in events:
         event.attempts += 1
-        route(event)
+        await route(session, event)
         event.published_at = func.now()
     await session.commit()
     return len(events)

@@ -33,6 +33,7 @@ from app.modules.restaurants.models import Restaurant
 from app.modules.riders import locations
 from app.modules.riders.models import Rider
 from app.modules.riders.service import eligible_candidates, ensure_self
+from app.modules.tracking import stream as tracking_stream
 from app.workers import queue
 
 logger = logging.getLogger("app.dispatch")
@@ -343,6 +344,19 @@ async def accept_offer(
         raise Conflict(
             "Order is already assigned to another rider.", code="ORDER_ALREADY_ASSIGNED"
         ) from exc
+    # Register for tracking synchronously, so the very next ping is published even before the
+    # outbox delivers rider_assigned (which then publishes the status event).
+    restaurant = await session.get(Restaurant, order.restaurant_id)
+    assert restaurant is not None
+    await tracking_stream.cache_track(
+        redis,
+        order_id,
+        status=order.status,
+        restaurant=(restaurant.latitude, restaurant.longitude),
+        drop=(order.delivery_lat, order.delivery_lng),
+        rider_id=rider_id,
+    )
+    await queue.kick_outbox_async()
     logger.info(
         "offer_accepted",
         extra={"order_id": str(order_id), "rider_id": str(rider_id), "offer_id": str(offer_id)},
