@@ -43,6 +43,14 @@ Callers unrelated to an order get `404 ORDER_NOT_FOUND`, never `403`, so order i
 - Duplicate event id: `200 {"status": "duplicate"}`, with no side effects.
 - Replay window: `|now - t| <= 300 s`, using the server clock.
 
+How replay and forgery are handled:
+- **Checks run in a fixed order:** signature present, then parseable, then timestamp fresh, then HMAC matches. The body is parsed only after it has been authenticated, so unauthenticated input never reaches the JSON parser.
+- **Forged or tampered events** return `401 SIGNATURE_INVALID`. Verification runs over the exact raw bytes received; the body is never re-serialised first.
+- **A replayed event outside the window** returns `401 SIGNATURE_EXPIRED`. A replay inside the window passes the HMAC check but hits the unique `provider_event_id` and gets `200 {"status": "duplicate"}` with no side effects. The provider can't tell "already processed" apart from "processed now", which is the standard webhook contract and stops retry storms.
+- **Rejected events are not recorded.** This covers bad signatures, unknown orders (`404`) and amount mismatches (`422`). Only verified events that were acted on are stored, so a valid event can still be processed if the provider retries it later.
+- **Concurrent deliveries of the same event** serialise on the order row lock (order, then payment), and the unique constraint is the final guard.
+- **A second success for an already-paid order**, under a different event id, is recorded as `IGNORED_ALREADY_PAID` and changes nothing.
+
 ## D6. Offers: sequential, capacity reserved on accept
 **Decision:** one pending offer per order at a time, with a 30-second TTL. Capacity is reserved only when the rider accepts. To avoid offering riders work they can't take, selection counts `active_load + pending offers < capacity`; the accept transaction is the hard check.
 
