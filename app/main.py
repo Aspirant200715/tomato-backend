@@ -14,6 +14,7 @@ from app.modules.eval.router import router as eval_router
 from app.modules.health.router import router as health_router
 from app.modules.orders.router import router as orders_router
 from app.modules.payments.router import router as payments_router
+from app.modules.riders.router import router as riders_router
 
 
 @asynccontextmanager
@@ -42,6 +43,7 @@ def create_app() -> FastAPI:
     app.include_router(auth_router)
     app.include_router(orders_router)
     app.include_router(payments_router)
+    app.include_router(riders_router)
     app.include_router(eval_router)
     return app
 

@@ -146,6 +146,17 @@ Errors:
 - `403 TRANSITION_FORBIDDEN`: the caller's role is wrong for this transition.
 - `404 ORDER_NOT_FOUND`: the caller is unrelated to the order.
 
+## Rider locations
+
+`POST /api/riders/{id}/location` takes the rider's own token and the body `{"lat": 12.97, "lng": 77.59}`. `latitude` and `longitude` are also accepted, and any client timestamp is ignored.
+
+- `200 {"rider_id", "lat", "lng", "observed_at", "online": true}`: the ping was stored.
+- `403 RIDER_MISMATCH`: the id belongs to another rider.
+- `422 VALIDATION_ERROR`: latitude is outside [-90, 90] or longitude outside [-180, 180].
+- `503 SERVICE_UNAVAILABLE`: Redis is down. The response includes `Retry-After`.
+
+A rider whose last ping is more than 60 s old is offline: it is excluded from dispatch and its location is reported as stale.
+
 ## SSE events (`/api/orders/{id}/track`)
 
 ```

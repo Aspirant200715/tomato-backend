@@ -3,6 +3,8 @@ from typing import Any
 from fastapi import FastAPI, Request
 from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse
+from redis.exceptions import ConnectionError as RedisConnectionError
+from redis.exceptions import TimeoutError as RedisTimeoutError
 from starlette.exceptions import HTTPException as StarletteHTTPException
 
 
@@ -111,6 +113,16 @@ def register_exception_handlers(app: FastAPI) -> None:
             error_body(code, message),
             status_code=exc.status_code,
             headers=getattr(exc, "headers", None),
+        )
+
+    @app.exception_handler(RedisConnectionError)
+    @app.exception_handler(RedisTimeoutError)
+    async def _redis_down(_: Request, __: Exception) -> JSONResponse:
+        # Fail safe: no location is fabricated and no dispatch decision is made without Redis.
+        return JSONResponse(
+            error_body("SERVICE_UNAVAILABLE", "Location service is temporarily unavailable."),
+            status_code=503,
+            headers={"Retry-After": "5"},
         )
 
     @app.exception_handler(Exception)
