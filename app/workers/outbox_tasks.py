@@ -1,5 +1,6 @@
 import logging
 
+from redis.exceptions import RedisError
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.outbox import OutboxEvent, publish_pending
@@ -26,12 +27,17 @@ async def route_event(session: AsyncSession, event: OutboxEvent) -> None:
         )
 
 
+async def run_publish() -> int:
+    try:
+        await get_redis().delete(queue.OUTBOX_GUARD_KEY)  # later commits queue a new pass
+    except RedisError:
+        logger.warning("outbox_guard_release_failed")
+    async with SessionLocal() as session:
+        return await publish_pending(session, route_event)
+
+
 @celery_app.task(name=queue.PUBLISH_OUTBOX)
 def publish_outbox() -> None:
-    async def _publish() -> int:
-        async with SessionLocal() as session:
-            return await publish_pending(session, route_event)
-
-    published = run_async(_publish())
+    published = run_async(run_publish())
     if published:
         logger.info("outbox_published", extra={"count": published})
