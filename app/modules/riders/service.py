@@ -60,21 +60,26 @@ async def eligible_candidates(
     This is a pre-filter for choosing whom to offer; the accept transaction re-checks
     capacity with a conditional update, so a stale read here can never overbook a rider.
     """
-    ids = [c.rider_id for c in candidates if c.rider_id not in exclude]
-    if not ids:
-        return []
+    spare = await spare_capacity(
+        session, [c.rider_id for c in candidates if c.rider_id not in exclude]
+    )
+    return [c for c in candidates if c.rider_id in spare]
+
+
+async def spare_capacity(session: AsyncSession, rider_ids: list[UUID]) -> dict[UUID, int]:
+    """Free slots per rider, for riders with at least one; pending offers count as taken,
+    so a rider is never offered more than they can carry."""
+    if not rider_ids:
+        return {}
     pending = (
         select(func.count())
         .where(RiderOffer.rider_id == Rider.id, RiderOffer.status == OfferStatus.PENDING)
         .correlate(Rider)
         .scalar_subquery()
     )
-    # Pending offers count against capacity so a rider is never offered more than they can take.
-    rows = await session.execute(
-        select(Rider.id).where(Rider.id.in_(ids), Rider.active_load + pending < Rider.capacity)
-    )
-    spare = {r for (r,) in rows}
-    return [c for c in candidates if c.rider_id in spare]
+    free = Rider.capacity - Rider.active_load - pending
+    rows = await session.execute(select(Rider.id, free).where(Rider.id.in_(rider_ids), free > 0))
+    return {rider_id: int(slots) for rider_id, slots in rows}
 
 
 async def mark_stale_offline(session: AsyncSession, redis: Redis) -> int:

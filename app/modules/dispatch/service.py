@@ -13,6 +13,7 @@ out-of-order jobs are harmless.
 
 import asyncio
 import logging
+import math
 from dataclasses import dataclass
 from datetime import timedelta
 from uuid import UUID, uuid4
@@ -32,7 +33,7 @@ from app.modules.orders.state_machine import DispatchStatus, OrderStatus
 from app.modules.restaurants.models import Restaurant
 from app.modules.riders import locations
 from app.modules.riders.models import Rider
-from app.modules.riders.service import eligible_candidates, ensure_self
+from app.modules.riders.service import ensure_self, spare_capacity
 from app.modules.tracking import stream as tracking_stream
 from app.workers import queue
 
@@ -40,6 +41,7 @@ logger = logging.getLogger("app.dispatch")
 db_now = func.clock_timestamp  # wall clock at statement time (now() is frozen per transaction)
 REOFFER_COOLDOWN_SECONDS = 60
 RETRY_GRACE_SECONDS = 3
+SURGE_WINDOW_MINUTES = 30
 
 
 class OfferNotFound(NotFound):
@@ -53,6 +55,7 @@ class DispatchOutcome:
     reason: str = ""
     offer_id: UUID | None = None
     rider_id: UUID | None = None
+    surge: bool = False
 
 
 # ---------- queries shared with the orders module ----------
@@ -144,67 +147,94 @@ async def dispatch_order(session: AsyncSession, redis: Redis, order_id: UUID) ->
     tried_ever = {rider for rider, _ in history}
     tried_recently = {rider for rider, recent in history if recent}
 
-    radii = sorted({settings.dispatch_radius_km, settings.dispatch_max_radius_km})
+    inner_km, max_km = settings.dispatch_radius_km, settings.dispatch_max_radius_km
+    # One GEOSEARCH at the widest radius, nearest first: riders inside the inner radius
+    # come first, so the inner radius is a distance threshold, not a second search.
+    nearby = await locations.nearby_fresh(redis, restaurant.latitude, restaurant.longitude, max_km)
+    spare = await spare_capacity(session, [c.rider_id for c in nearby])
+    # Orders competing for the same riders: READY recently, unassigned, from restaurants
+    # inside this search box. Old or far-away stuck orders must not trigger surge.
+    dlat = max_km / 111.32
+    dlng = max_km / (111.32 * max(math.cos(math.radians(restaurant.latitude)), 1e-6))
+    waiting = await session.scalar(
+        select(func.count())
+        .select_from(Order)
+        .join(Restaurant, Restaurant.id == Order.restaurant_id)
+        .where(
+            Order.status == OrderStatus.READY,
+            Order.dispatch_status != DispatchStatus.ASSIGNED,
+            Order.ready_at > db_now() - timedelta(minutes=SURGE_WINDOW_MINUTES),
+            Restaurant.latitude.between(restaurant.latitude - dlat, restaurant.latitude + dlat),
+            Restaurant.longitude.between(restaurant.longitude - dlng, restaurant.longitude + dlng),
+        )
+    )
+    # Surge: more such orders than riders with a free slot nearby. Then search the whole
+    # radius at once and offer the rider with the most free slots first, so riders already
+    # carrying orders can finish them. Otherwise: nearest rider first.
+    surge = (waiting or 0) > len(spare)
+    if surge:
+        nearby = sorted(nearby, key=lambda c: (-spare.get(c.rider_id, 0), c.distance_m))
+        inner_km = max_km
+
     # Pass 1 skips everyone already tried; pass 2 (only when everyone nearby was tried)
     # re-offers riders whose earlier offer for this order is older than the cooldown.
     passes = [tried_ever] if tried_ever == tried_recently else [tried_ever, tried_recently]
     for exclude in passes:
-        for radius in radii:
-            nearby = await locations.nearby_fresh(
-                redis, restaurant.latitude, restaurant.longitude, radius
+        candidates = [c for c in nearby if c.rider_id in spare and c.rider_id not in exclude]
+        for candidate in candidates:
+            radius = inner_km if candidate.distance_m <= inner_km * 1000 else max_km
+            # SKIP LOCKED: dispatch never *waits* for a rider row. Candidates come in a
+            # different (distance) order for every order, so waiting could deadlock two
+            # dispatches; a rider locked elsewhere is simply skipped this round.
+            rider = await session.scalar(
+                select(Rider)
+                .where(Rider.id == candidate.rider_id)
+                .with_for_update(skip_locked=True)
+                .execution_options(populate_existing=True)
             )
-            for candidate in await eligible_candidates(session, nearby, exclude=exclude):
-                # SKIP LOCKED: dispatch never *waits* for a rider row. Candidates come in a
-                # different (distance) order for every order, so waiting could deadlock two
-                # dispatches; a rider locked elsewhere is simply skipped this round.
-                rider = await session.scalar(
-                    select(Rider)
-                    .where(Rider.id == candidate.rider_id)
-                    .with_for_update(skip_locked=True)
-                    .execution_options(populate_existing=True)
-                )
-                # Re-check under the rider lock: concurrent dispatches of other orders may
-                # have offered this rider work in the meantime.
-                if (
-                    rider is None
-                    or rider.active_load + await _pending_offer_count(session, rider.id)
-                    >= rider.capacity
-                ):
-                    continue
-                offer = RiderOffer(
-                    id=uuid4(),
-                    order_id=order_id,
+            # Re-check under the rider lock: concurrent dispatches of other orders may
+            # have offered this rider work in the meantime.
+            if (
+                rider is None
+                or rider.active_load + await _pending_offer_count(session, rider.id)
+                >= rider.capacity
+            ):
+                continue
+            offer = RiderOffer(
+                id=uuid4(),
+                order_id=order_id,
+                rider_id=rider.id,
+                status=OfferStatus.PENDING,
+                distance_m=round(candidate.distance_m),
+                radius_km=radius,
+                expires_at=db_now() + timedelta(seconds=settings.offer_ttl_seconds),
+            )
+            session.add(offer)
+            order.dispatch_status = DispatchStatus.OFFERED
+            order.dispatch_attempts += 1
+            session.add(
+                _event(
+                    order_id,
+                    "dispatch.offered",
                     rider_id=rider.id,
-                    status=OfferStatus.PENDING,
-                    distance_m=round(candidate.distance_m),
+                    offer_id=offer.id,
+                    distance_m=offer.distance_m,
                     radius_km=radius,
-                    expires_at=db_now() + timedelta(seconds=settings.offer_ttl_seconds),
+                    surge=surge,
                 )
-                session.add(offer)
-                order.dispatch_status = DispatchStatus.OFFERED
-                order.dispatch_attempts += 1
-                session.add(
-                    _event(
-                        order_id,
-                        "dispatch.offered",
-                        rider_id=rider.id,
-                        offer_id=offer.id,
-                        distance_m=offer.distance_m,
-                        radius_km=radius,
-                    )
-                )
-                try:
-                    await session.commit()
-                except IntegrityError:
-                    await session.rollback()  # another worker created the pending offer first
-                    return DispatchOutcome("skipped", "offer_pending")
-                return DispatchOutcome("offered", offer_id=offer.id, rider_id=rider.id)
+            )
+            try:
+                await session.commit()
+            except IntegrityError:
+                await session.rollback()  # another worker created the pending offer first
+                return DispatchOutcome("skipped", "offer_pending")
+            return DispatchOutcome("offered", offer_id=offer.id, rider_id=rider.id, surge=surge)
 
     if order.dispatch_status != DispatchStatus.NO_RIDER:
         order.dispatch_status = DispatchStatus.NO_RIDER
-        session.add(_event(order_id, "dispatch.no_rider", radius_km=radii[-1]))
+        session.add(_event(order_id, "dispatch.no_rider", radius_km=max_km))
     await session.commit()
-    return DispatchOutcome("no_rider")
+    return DispatchOutcome("no_rider", surge=surge)
 
 
 # ---------- rider actions ----------
