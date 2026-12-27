@@ -5,7 +5,7 @@ Tomato Live is a **modular monolith**: one codebase and one Docker image, run as
 - **api**: FastAPI with uvicorn. Handles HTTP, SSE streams and webhooks.
 - **worker**: Celery worker with embedded beat. Handles dispatch, offer expiry, offline sweeps and outbox publishing.
 
-PostgreSQL is the source of truth. Redis holds fast-changing, disposable state: current rider positions, the job queue, tracking event streams and rate-limit counters.
+PostgreSQL is the source of truth. Redis holds fast-changing, disposable state: current rider positions, the job queue, tracking event streams and operational counters.
 
 ```mermaid
 flowchart LR
@@ -52,8 +52,10 @@ flowchart LR
 | `app/modules/tracking` | SSE stream, snapshots, reconnect, ETA |
 | `app/modules/support` | Authorised order tools, LLM orchestration, delay classification |
 | `app/modules/eval` | Evaluator fixture endpoint, disabled unless `ENABLE_EVAL_ACTORS=true` |
+| `app/modules/ops` | Admin metrics: invariants, dispatch latency, backlog, counters |
 | `app/workers` | Celery app and tasks |
 | `app/integrations` | Redis client, LLM client |
+| `scripts` | Load simulator and the idempotent seed for demo logins |
 
 Routes stay thin: they validate input, resolve the caller and call a service. Services own transactions. Status is changed only by `orders/state_machine.py`.
 
@@ -113,6 +115,34 @@ Jobs are delivered at least once (Celery `acks_late`). Every task re-reads datab
 - **Sequential offers.** One pending offer per order keeps the accept path simple and lets the database prove the single-assignment rule. Simultaneous offers would need extra reservations for little gain at this scale.
 - **SSE over WebSocket.** Tracking is one-way (server to customer). SSE runs over plain HTTP, reconnects natively with `Last-Event-ID`, and works through proxies.
 - **Modular monolith.** At 50k orders a day (about 0.6 per second on average, with peaks around 10x that), one database and one worker pool are enough. Module boundaries allow a split later if load ever measures higher.
+
+## Observability
+
+- **Logs.** Every log line is JSON with a `request_id`, which is also returned in the `X-Request-ID` header. Tokens and secrets are redacted.
+- **Health.** `/health/ready` checks Postgres, Redis and the worker heartbeat.
+- **Metrics.** `GET /api/admin/metrics` derives most numbers from Postgres at read time, so they can't drift from the truth:
+  - invariants that must all be 0: orders assigned more than once, two accepted offers for one order, riders over capacity, `active_load` that disagrees with the active assignments, and orders picked up without an assignment;
+  - READY to first offer and READY to assigned, as p50, p95 and max;
+  - offer and payment-event outcomes;
+  - the unpublished outbox, overdue offer expiries and Celery queue depth.
+
+  A small Redis hash adds the counters that the database doesn't see: webhook rejections and duplicates, SSE streams, worker task failures, and AI versus fallback answers.
+
+## Scaling: what is measured and what breaks first
+
+The simulator ran on the local stack with one API process and one worker: 100 moving riders, 300 orders in 2 minutes, at 143 req/s.
+- Zero double assignments and zero capacity violations.
+- READY to first offer: p50 18 ms.
+- Accept: p95 28 ms.
+- Single-process ping ingestion was benchmarked at about 420 pings/s. 100 riders pinging every 5 s produce 20 pings/s.
+
+At 10x (about 6 orders/s at peak and 1,000+ riders), the order in which things give way is:
+1. **Offer polling** dominates request volume (one GET per rider per second). Push offers over SSE or WebSocket, or lengthen the poll interval.
+2. **The API process.** It is stateless, so add uvicorn workers or replicas behind the load balancer. SSE fans out through Redis Streams, so replicas need no coordination.
+3. **The dispatch worker.** Raise Celery concurrency and move beat into its own process, so that worker replicas can scale. Dispatch jobs for different orders only contend on rider rows, which are locked with `SKIP LOCKED`.
+4. **The Postgres connection count.** Size the pool per process, or add PgBouncer.
+
+Redis GEO stays O(log N) per ping and per search. It is not the bottleneck at city scale.
 
 ## Data model
 

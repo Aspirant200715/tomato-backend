@@ -4,6 +4,8 @@ Backend for real-time food delivery dispatch and rider tracking in a single city
 
 Correctness under concurrency comes first. PostgreSQL constraints and row locks guarantee that an order never goes to two riders and that no rider ever exceeds their capacity.
 
+**Live:** https://api-production-176c0a94.up.railway.app (API docs at [`/docs`](https://api-production-176c0a94.up.railway.app/docs), readiness at [`/health/ready`](https://api-production-176c0a94.up.railway.app/health/ready))
+
 - Architecture, data model and trade-offs: [ARCHITECTURE.md](ARCHITECTURE.md)
 - API contract: [docs/api-contract.md](docs/api-contract.md), live at `/docs`
 - Policy decisions: [docs/engineering-decisions.md](docs/engineering-decisions.md)
@@ -22,8 +24,109 @@ Correctness under concurrency comes first. PostgreSQL constraints and row locks 
 | M5 Live tracking (SSE) and ETA | done |
 | M7 AI support with tool calls | done |
 | G1 Integration tests for dispatch races | done |
-| G2 Simulator (200 orders, 100 moving riders) | planned (#8) |
+| G2 Simulator (300 orders, 100 moving riders) and ops metrics | done |
 | Bonus: rate limiting, batching, surge | planned (#9) |
+
+## Test logins
+
+| Role | Email | Password |
+|---|---|---|
+| Customer | `customer@tomato.demo` | `tomato-demo-2026` |
+| Restaurant | `restaurant@tomato.demo` | `tomato-demo-2026` |
+| Rider | `rider@tomato.demo` | `tomato-demo-2026` |
+| Admin | `admin@tomato.demo` | shared privately with the submission (admins can cancel any order) |
+
+Log in with `POST /api/auth/login` and use the `access_token` as `Authorization: Bearer <token>`. In `/docs`, click **Authorize** and paste the token.
+
+The evaluator fixture `POST /api/eval/actors` is enabled on the live deployment and returns ready-to-use tokens for any number of riders, restaurants and customers. It is the quickest way to try the full flow.
+
+## Try it
+
+```bash
+BASE=https://api-production-176c0a94.up.railway.app
+
+# 1. Actors with tokens (one rider, one restaurant, one customer near a point)
+curl -s -X POST $BASE/api/eval/actors -H 'content-type: application/json' \
+  -d '{"riders":1,"restaurants":1,"customers":1,"near":{"lat":12.9716,"lng":77.5946},"rider_capacity":2}'
+
+# 2. Customer places an order (retrying with the same key returns the same order)
+curl -s -X POST $BASE/api/orders -H "Authorization: Bearer $CUSTOMER" \
+  -H "Idempotency-Key: $(uuidgen)" -H 'content-type: application/json' \
+  -d '{"restaurant_id":"'$RESTAURANT_ID'","items":[{"name":"Dosa","quantity":2,"unit_price":12000}],"delivery":{"lat":12.98,"lng":77.60}}'
+
+# 3. Payment provider confirms (signed webhook, see below), restaurant accepts and marks READY
+curl -s -X POST $BASE/api/orders/$ORDER_ID/status -H "Authorization: Bearer $RESTAURANT" \
+  -H 'content-type: application/json' -d '{"status":"ACCEPTED"}'
+curl -s -X POST $BASE/api/orders/$ORDER_ID/status -H "Authorization: Bearer $RESTAURANT" \
+  -H 'content-type: application/json' -d '{"status":"READY"}'
+
+# 4. Rider pings, sees the offer within about a second, accepts it
+curl -s -X POST $BASE/api/riders/$RIDER_ID/location -H "Authorization: Bearer $RIDER" \
+  -H 'content-type: application/json' -d '{"lat":12.975,"lng":77.595}'
+curl -s $BASE/api/riders/$RIDER_ID/offers -H "Authorization: Bearer $RIDER"
+curl -s -X POST $BASE/api/riders/$RIDER_ID/offers/$OFFER_ID/accept -H "Authorization: Bearer $RIDER"
+
+# 5. Customer tracks live over SSE, and asks support
+curl -N "$BASE/api/orders/$ORDER_ID/track?token=$CUSTOMER"
+curl -s -X POST $BASE/api/support/ask -H "Authorization: Bearer $CUSTOMER" \
+  -H 'content-type: application/json' -d '{"order_id":"'$ORDER_ID'","question":"Where is my order?"}'
+```
+
+### Signing a payment webhook
+
+`X-Signature: t=<unix seconds>,v1=<hex HMAC-SHA256(secret, "<t>.<raw body>")>`. Signatures older than 5 minutes are rejected, and a repeated event id returns `200 {"status":"duplicate"}` without being applied again.
+
+```bash
+BODY='{"id":"evt_123","type":"payment.succeeded","data":{"order_id":"'$ORDER_ID'","amount":24000}}'
+T=$(date +%s)
+SIG=$(printf '%s.%s' "$T" "$BODY" | openssl dgst -sha256 -hmac "$PAYMENT_WEBHOOK_SECRET" -hex | sed 's/^.* //')
+curl -s -X POST $BASE/api/payments/webhook -H "X-Signature: t=$T,v1=$SIG" \
+  -H 'content-type: application/json' --data "$BODY"
+```
+
+### SSE events
+
+`snapshot` (full state on connect), `location` `{lat, lng, observed_at}`, `eta` `{eta_minutes, method, remaining_km, stale_location, reason}` and `status` `{status, dispatch_status, rider_id}`, with a `: heartbeat` comment every 15 s. Reconnect with `Last-Event-ID` to replay missed events. The stream closes after DELIVERED or CANCELLED. Full details are in [docs/api-contract.md](docs/api-contract.md).
+
+## Simulator and results
+
+`scripts/simulator.py` drives a deployment through the public API only:
+- moving riders that ping every 5 s and poll offers every second;
+- orders arriving at a steady rate, paid by signed webhooks;
+- restaurants accepting orders and marking them READY;
+- riders accepting, picking up and delivering;
+- SSE tracking for a sample of orders.
+
+It is adversarial on purpose:
+- **Double tap:** every accept is sent twice at the same time.
+- **Retries:** 10% of orders are created twice in parallel with the same Idempotency-Key, and 10% of webhooks are replayed.
+- **Poaching:** 5% of offers are also accepted by a different rider.
+- **Timeouts:** 6% of offers are ignored or declined, which forces timeouts and re-offers.
+
+At the end it reads every order back from the server and checks the admin invariants.
+
+```bash
+PAYMENT_WEBHOOK_SECRET=... ADMIN_TOKEN=... uv run python -m scripts.simulator \
+  --base-url http://localhost:8080 --riders 100 --orders 300 --duration 120
+```
+
+The exit code is 1 if anything is violated: a double assignment, a rider over capacity, a poached offer, an idempotency mismatch or a lost order.
+
+Results, local Docker stack with one API process and one worker process, 100 riders (capacity 2), 300 orders over 120 s:
+
+| Measure | Result |
+|---|---|
+| Orders delivered | 300 / 300 |
+| Double assignments / riders over capacity / load drift | 0 / 0 / 0 |
+| Double-tap accepts | 300, exactly one winner each (the second gets `409 OFFER_NOT_PENDING`) |
+| Poach attempts | 14, all `404` |
+| Idempotent create retries | 31, all returned the same order |
+| READY to first offer (server) | p50 18 ms, p95 31 ms |
+| READY to assigned (server) | p50 0.59 s, p95 1.1 s; max 31.5 s (an ignored offer timed out after 30 s and moved to the next rider) |
+| HTTP | 20,218 requests at 143 req/s; accept p95 28 ms, ping p95 9 ms, offer poll p95 8 ms |
+| SSE | 20 streams, all closed by the server after delivery |
+
+`GET /api/admin/metrics` (admin) reports the same invariants plus dispatch latency, offer outcomes, the outbox and queue backlog, stale riders, SSE connections, webhook rejections and duplicates, and AI fallback counts.
 
 ## Tech stack
 
@@ -60,7 +163,7 @@ Tests run against real PostgreSQL and Redis, because the concurrency tests need 
 ```bash
 uv run ruff check .
 uv run ruff format --check .
-uv run mypy app
+uv run mypy app scripts
 uv run pytest -q
 ```
 
@@ -90,12 +193,50 @@ Railway runs:
 - one **api** service and one **worker** service, both built from this repo's Dockerfile;
 - managed **PostgreSQL** and **Redis**.
 
-`alembic upgrade head` runs as the pre-deploy command on every release.
+`alembic upgrade head` runs as the pre-deploy command on every release. Merges to `main` deploy automatically once CI passes.
+
+Production variables, set on the Railway services rather than in the repo:
+- `APP_ENV=production`
+- `SECRET_KEY`
+- `PAYMENT_WEBHOOK_SECRET`
+- `ENABLE_EVAL_ACTORS=true` for the evaluation period
+- `LLM_API_KEY` and `LLM_MODEL`
+- `DATABASE_URL` and `REDIS_URL`, which reference the managed services
+
+Seed the demo logins once with `railway ssh --service api -- python -m scripts.seed`, after setting `SEED_ADMIN_PASSWORD` and `SEED_DEMO_PASSWORD`.
 
 ## AI usage log
 
-To be completed.
+**In the product.** `POST /api/support/ask` uses Groq's OpenAI-compatible API. The model chain is `openai/gpt-oss-120b`, then `openai/gpt-oss-20b`, then `qwen/qwen3.8-27b`; each model is skipped while it is rate-limited.
+- **Tools:** the model can only call six read-only tools, bound to the order the caller is already authorised to see.
+- **Grounding guard:** every answer is checked against the facts before it is returned. A wrong status, an invented rider or an ETA that doesn't match causes the answer to be rejected.
+- **Fallback:** a rejected answer, a timeout or an exhausted quota returns a deterministic answer built from the same facts, marked `source: "fallback"`.
+- **Delay classification:** decided by rules, never by the model.
+
+**In development.** I used an AI coding assistant (Claude Code) throughout:
+- reading the brief and turning it into the phased plan in the GitHub issues;
+- drafting code, tests and docs;
+- debugging.
+
+Design decisions and trade-offs are recorded in [docs/engineering-decisions.md](docs/engineering-decisions.md) and were reviewed phase by phase through pull requests. Every change went through the same gates as hand-written code:
+- ruff, mypy strict and the test suite against real Postgres and Redis;
+- the race tests;
+- end-to-end runs against the live deployment.
+
+Examples where the AI's first attempt was wrong and was caught by tests or live runs:
+- a deadlock that a randomised race test exposed, fixed by taking rider locks with `SKIP LOCKED`;
+- a late accept that left an offer PENDING;
+- SSE status events that showed the current state instead of the transition;
+- a grounding check that rejected correct answers written with curly apostrophes.
 
 ## Known limitations
 
-To be completed.
+- **ETA** is straight-line distance at an assumed city speed plus a buffer, not road routing. Responses label it `straight_line_estimate`.
+- **Offers are sequential and pulled.** One rider at a time is offered an order, and riders poll `GET /offers`. When riders are scarce, assignment can take 30 s per ignored offer. Pushing offers over SSE or WebSocket would remove the polling.
+- **One worker replica.** Beat is embedded in the worker (`-B`), so the worker must run as a single replica. Scaling out means moving beat to its own process. Running two would be wasteful but still correct, because every job is idempotent.
+- **AI quota.** The Groq free tier allows about 10 requests a minute and 100 a day per model. Beyond that, answers are deterministic (`source: "fallback"`).
+- **Payments are mocked.** Paying for a cancelled order marks it `REFUND_REQUIRED`; no refund is executed.
+- **Webhook replay window.** A replay older than 5 minutes is rejected as `401 SIGNATURE_EXPIRED` rather than answered as a duplicate. Within the window it gets `200 duplicate`.
+- **The SSE gauge** in `/api/admin/metrics` can drift upwards if a process is killed mid-stream. The `sse_opened` counter is exact.
+- **Single region.** The deployment runs in Railway's Amsterdam region, which adds network round-trip time for clients in India. Server-side latencies are unaffected.
+- **Evaluator endpoint.** `/api/eval/actors` is enabled for the evaluation period and lets anyone create test accounts. It should be turned off afterwards.

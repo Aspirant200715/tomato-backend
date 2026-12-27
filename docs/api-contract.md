@@ -101,6 +101,7 @@ The request and response details below are finalised per phase; `/docs` is autho
 | POST | `/api/payments/webhook` | provider (HMAC) | |
 | POST | `/api/support/ask` | CUSTOMER (owner), ADMIN | `{"order_id", "question"}` |
 | GET | `/api/support/delays` | ADMIN | delay classification of active orders |
+| GET | `/api/admin/metrics?window_minutes=60` | ADMIN | invariants (all must be 0), dispatch latency p50/p95, outcome counts, backlog, runtime counters |
 | POST | `/api/eval/actors` | public, flag-gated | evaluator fixtures |
 
 ## Orders

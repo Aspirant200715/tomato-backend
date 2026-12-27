@@ -6,6 +6,7 @@ from fastapi import APIRouter, Header, Request
 from pydantic import ValidationError
 
 from app.config import get_settings
+from app.core import metrics
 from app.core.exceptions import AppError
 from app.dependencies import Session
 from app.modules.payments import signing
@@ -59,6 +60,7 @@ async def payment_webhook(
         )
     except AppError as exc:
         logger.warning("webhook_rejected", extra={"reason": exc.code})
+        await metrics.incr(metrics.WEBHOOK_REJECTED)
         raise
 
     try:
@@ -73,4 +75,7 @@ async def payment_webhook(
         raise AppError(
             "Webhook payload is invalid.", code="INVALID_PAYLOAD", status_code=422, details=details
         ) from exc
-    return await process_event(session, event, payload)
+    result = await process_event(session, event, payload)
+    if result.status == "duplicate":
+        await metrics.incr(metrics.WEBHOOK_DUPLICATE)
+    return result

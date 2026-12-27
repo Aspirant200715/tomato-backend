@@ -5,6 +5,7 @@ from fastapi import APIRouter, Depends, Query
 from pydantic import AliasChoices, BaseModel, ConfigDict, Field
 from sqlalchemy import select
 
+from app.core import metrics
 from app.core.exceptions import Forbidden
 from app.core.security import Principal, Role
 from app.dependencies import CurrentPrincipal, Session, require_roles
@@ -48,6 +49,7 @@ async def ask(body: AskRequest, session: Session, principal: CurrentPrincipal) -
         )
     facts = await gather_facts(session, get_redis(), order)
     result, delay = await agent.answer(body.question, facts)
+    await metrics.incr(metrics.SUPPORT_LLM if result.source == "llm" else metrics.SUPPORT_FALLBACK)
     return AskResponse(
         order_id=order.id,
         question=body.question,

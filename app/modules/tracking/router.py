@@ -1,3 +1,4 @@
+from collections.abc import AsyncIterator
 from typing import Annotated, Any
 from uuid import UUID
 
@@ -5,6 +6,7 @@ from fastapi import APIRouter, Depends, Header, Query, Request
 from fastapi.responses import StreamingResponse
 from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
 
+from app.core import metrics
 from app.core.exceptions import Forbidden, Unauthorized
 from app.core.security import Principal, Role, decode_access_token
 from app.dependencies import CurrentPrincipal, Session
@@ -27,6 +29,16 @@ async def tracking_principal(
     if not raw:
         raise Unauthorized()
     return decode_access_token(raw)
+
+
+async def _counted(frames: AsyncIterator[str]) -> AsyncIterator[str]:
+    await metrics.incr(metrics.SSE_OPENED)
+    await metrics.incr(metrics.SSE_ACTIVE)
+    try:
+        async for frame in frames:
+            yield frame
+    finally:
+        await metrics.incr(metrics.SSE_ACTIVE, -1)
 
 
 async def _authorise(session: Session, order_id: UUID, principal: Principal) -> None:
@@ -61,8 +73,10 @@ async def track(
     await _authorise(session, order_id, principal)
     await session.close()  # do not hold a DB connection for the life of the stream
     return StreamingResponse(
-        service.event_stream(
-            get_redis(), order_id, last_event_id or last_event_id_query, request.is_disconnected
+        _counted(
+            service.event_stream(
+                get_redis(), order_id, last_event_id or last_event_id_query, request.is_disconnected
+            )
         ),
         media_type="text/event-stream",
         headers={

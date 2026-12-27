@@ -13,6 +13,7 @@ from app.modules.auth.router import router as auth_router
 from app.modules.dispatch.router import router as dispatch_router
 from app.modules.eval.router import router as eval_router
 from app.modules.health.router import router as health_router
+from app.modules.ops.router import router as ops_router
 from app.modules.orders.router import router as orders_router
 from app.modules.payments.router import router as payments_router
 from app.modules.riders.router import router as riders_router
@@ -50,6 +51,7 @@ def create_app() -> FastAPI:
     app.include_router(dispatch_router)
     app.include_router(tracking_router)
     app.include_router(support_router)
+    app.include_router(ops_router)
     app.include_router(eval_router)
     return app
 
