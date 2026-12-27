@@ -25,7 +25,9 @@ Correctness under concurrency comes first. PostgreSQL constraints and row locks 
 | M7 AI support with tool calls | done |
 | G1 Integration tests for dispatch races | done |
 | G2 Simulator (300 orders, 100 moving riders) and ops metrics | done |
-| Bonus: rate limiting, batching, surge | planned (#9) |
+| Bonus: rate limiting (Redis, per actor / per IP, 429 + Retry-After) | done |
+| Bonus: surge-aware dispatch (widen radius, prefer free slots) | done |
+| Bonus: batching | not implemented (see Known limitations) |
 
 ## Test logins
 
@@ -216,6 +218,7 @@ See [.env.example](.env.example). Never commit real secrets.
 | `CELERY_BROKER_URL` | optional; defaults to `REDIS_URL` with db 1 |
 | `PAYMENT_WEBHOOK_SECRET` | HMAC secret for the payment webhook |
 | `ENABLE_EVAL_ACTORS` | enables `POST /api/eval/actors` (off by default) |
+| `RATE_LIMIT_ENABLED` | Redis rate limiting (on by default; limits in [docs/api-contract.md](docs/api-contract.md#rate-limits)) |
 | `DISPATCH_RADIUS_KM`, `DISPATCH_MAX_RADIUS_KM` | search radius and expansion limit |
 | `OFFER_TTL_SECONDS` | offer expiry (30) |
 | `RIDER_OFFLINE_SECONDS` | ping silence before a rider counts as offline (60) |
@@ -275,6 +278,8 @@ Examples where the AI's first attempt was wrong and was caught by tests or live 
 - **One worker replica.** Beat is embedded in the worker (`-B`), so the worker must run as a single replica; it runs 2 pool processes. Scaling out means moving beat to its own process. Running two would be wasteful but still correct, because every job is idempotent.
 - **AI quota.** The Groq free tier allows about 10 requests a minute and 100 a day per model. Beyond that, answers are deterministic (`source: "fallback"`).
 - **Payments are mocked.** Paying for a cancelled order marks it `REFUND_REQUIRED`; no refund is executed.
+- **No batching.** A rider with spare capacity can be offered a second order, but each offer is decided on its own. Orders from the same restaurant are not deliberately grouped. Batching would change the single-assignment flow that the race tests protect, so it was left out rather than added late.
+- **Rate limits are approximate.** They use fixed windows, so a burst at a window boundary can reach up to twice the limit. Per-IP limits trust `X-Forwarded-For` from the proxy, so a client can spoof them. The per-actor limits, keyed on the signed JWT, are the ones that hold.
 - **Webhook replay window.** A replay older than 5 minutes is rejected as `401 SIGNATURE_EXPIRED` rather than answered as a duplicate. Within the window it gets `200 duplicate`.
 - **The SSE gauge** in `/api/admin/metrics` can drift upwards if a process is killed mid-stream. The `sse_opened` counter is exact.
 - **Single region.** The deployment runs in Railway's Amsterdam region, which adds network round-trip time for clients in India. Server-side latencies are unaffected.

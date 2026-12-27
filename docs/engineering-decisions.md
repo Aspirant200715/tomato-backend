@@ -158,3 +158,25 @@ With the guard, every trigger collapses into the one queued job. Releasing the g
 - A lost job's guard expires, and the sweep re-enqueues the order.
 - If Redis is unavailable for the guard, the job is sent anyway. Jobs are idempotent, so a duplicate only wastes work.
 - A failed broker send deletes the guard.
+
+## D19. Rate limiting that cannot fail the evaluator
+**Decision:** pure ASGI middleware with fixed 60 s windows in Redis (`INCR` plus `EXPIRE NX`, one pipelined round trip). Authenticated requests are counted per actor, taken from the JWT; anonymous ones per IP. Login and register are limited per IP. Over the limit, the response is `429 RATE_LIMITED` with `Retry-After`. If Redis is unavailable, the request is allowed.
+
+**Why:** the limits exist to stop runaway clients and login floods, not normal use. At 3000 per minute per actor, the evaluator's load (one token per actor, riders polling once a second) stays far below every limit. A test asserts that.
+
+AI support has a soft limit (6 LLM answers per minute per caller). Over it, the answer falls back to the deterministic one instead of failing. The Groq free tier allows about 10 requests a minute per model, so one chatty caller can't starve everyone else.
+
+**Trade-off:** a fixed window allows a 2x burst at the boundary. A sliding window would need a sorted set per key, and the limits are loose enough that the burst doesn't matter.
+
+## D20. Surge-aware dispatch
+**Decision:** each dispatch does one GEOSEARCH at the maximum radius. That replaces up to four searches, two radii in each of two passes. The 5 km radius becomes a distance threshold on the nearest-first result.
+
+Surge is on when the recently READY, unassigned orders from restaurants in this search box outnumber the riders with a free slot within 10 km. In surge, dispatch searches the full radius at once and offers the rider with the most free slots first. Otherwise it stays nearest first.
+
+**Why:**
+- When riders are scarce, an idle rider farther away usually reaches the order sooner than a rider who first has to finish a delivery.
+- Spreading orders across riders also keeps a rider from holding orders that wait on their current delivery.
+- Counting only nearby orders that went READY in the last 30 minutes stops old stuck orders, or orders in another area, from switching surge on and breaking nearest-rider dispatch.
+
+**Safety:** surge only changes the order of candidates. Every capacity and single-assignment guarantee is still enforced by the same row locks and constraints, and the race tests run unchanged.
+
