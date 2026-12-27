@@ -1,6 +1,6 @@
 # Tomato Live
 
-Backend for real-time food delivery dispatch and rider tracking in a single city (about 50,000 orders a day). When a restaurant marks an order READY, an async worker offers it to the nearest available rider. Each offer expires in 30 seconds, after which the next rider gets it. Customers watch the rider move live over SSE, with an updating ETA.
+Backend for real-time food delivery dispatch and rider tracking in a single city (about 50,000 orders a day). When a restaurant marks an order READY, an async worker offers it to the nearest available rider (or, when riders are scarce, to the free rider with the most spare capacity). Each offer expires in 30 seconds, after which the next rider gets it. Customers watch the rider move live over SSE, with an updating ETA.
 
 Correctness under concurrency comes first. PostgreSQL constraints and row locks guarantee that an order never goes to two riders and that no rider ever exceeds their capacity.
 
@@ -130,7 +130,7 @@ Results, local Docker stack with one API process and one worker process, 100 rid
 
 ### Live deployment
 
-The simulator ran against the Railway deployment, from a single client machine in India to the Amsterdam region: 100 riders and 300 orders over 120 s. The first three live runs found two queueing bugs. Each fix was measured with a fresh run:
+The simulator ran against the Railway deployment, from a single client machine in India to the Amsterdam region: 100 riders and 300 orders over 120 s. The first two live runs exposed two queueing bugs that the fast local stack had hidden. Each fix was measured with a fresh run:
 
 | Live run | Change | Server: READY to first offer, p50 / p95 | Server: READY to assigned, p50 | Delivered | Double assignments / over capacity |
 |---|---|---|---|---|---|
@@ -162,7 +162,7 @@ The fix was one queued job per order and one queued publish pass, using a Redis 
 
 **Client-side latency.** Seen from the client, request times were p50 0.4–2 s and p95 about 8 s. That is mostly the network path from one machine in India to Amsterdam, multiplied by about 200 concurrent connections. The server-side table above shows the application's share. READY to assigned also includes the rider's 1 s poll interval and that client-side delay.
 
-`GET /api/admin/metrics` (admin) reports the same invariants plus dispatch latency, offer outcomes, the outbox and queue backlog, stale riders, SSE connections, webhook rejections and duplicates, and AI fallback counts.
+`GET /api/admin/metrics` (admin) reports the same invariants plus dispatch latency, offer outcomes, the outbox and queue backlog, stale riders, SSE connections, webhook rejections and duplicates, rate-limited requests, and AI versus fallback answers.
 
 ## Tech stack
 
@@ -269,7 +269,9 @@ Examples where the AI's first attempt was wrong and was caught by tests or live 
 - a deadlock that a randomised race test exposed, fixed by taking rider locks with `SKIP LOCKED`;
 - a late accept that left an offer PENDING;
 - SSE status events that showed the current state instead of the transition;
-- a grounding check that rejected correct answers written with curly apostrophes.
+- a grounding check that rejected correct answers written with curly apostrophes;
+- two job-queue amplification bugs, invisible locally and found only by the live load test (see [Live deployment](#live-deployment));
+- a first version of surge detection that counted waiting orders citywide, so old stuck orders could have switched off nearest-rider dispatch. It was caught in a local run before merging.
 
 ## Known limitations
 
