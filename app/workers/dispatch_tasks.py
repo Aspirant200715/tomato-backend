@@ -1,6 +1,8 @@
 import logging
 from uuid import UUID
 
+from redis.exceptions import RedisError
+
 from app.config import get_settings
 from app.database import SessionLocal
 from app.integrations.redis import get_redis
@@ -13,6 +15,11 @@ EXPIRY_SLACK_SECONDS = 0.5  # fire just after expiry; the DB clock check makes e
 
 
 async def run_dispatch(order_id: UUID) -> service.DispatchOutcome:
+    # Release the guard first: anything that happens from now on may queue a new attempt.
+    try:
+        await get_redis().delete(queue.dispatch_guard_key(order_id))
+    except RedisError:
+        logger.warning("dispatch_guard_release_failed", extra={"order_id": str(order_id)})
     async with SessionLocal() as session:
         outcome = await service.dispatch_order(session, get_redis(), order_id)
     if outcome.result == "offered" and outcome.offer_id is not None:
