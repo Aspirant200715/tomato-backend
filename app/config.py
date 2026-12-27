@@ -26,6 +26,7 @@ class Settings(BaseSettings):
     webhook_tolerance_seconds: int = 300
 
     enable_eval_actors: bool = False
+    rate_limit_enabled: bool = True
 
     dispatch_radius_km: float = 5.0
     dispatch_max_radius_km: float = 10.0

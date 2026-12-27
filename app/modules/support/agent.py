@@ -236,8 +236,14 @@ class _Reject(Exception):
     pass
 
 
-async def answer(question: str, facts: OrderFacts) -> tuple[SupportAnswer, Classification]:
+async def answer(
+    question: str, facts: OrderFacts, llm_allowed: bool = True
+) -> tuple[SupportAnswer, Classification]:
     delay = classify(facts)
+    if not llm_allowed:  # the caller is over the LLM quota: still a correct answer
+        return SupportAnswer(
+            deterministic_answer(facts, delay), "fallback", [], "rate_limited"
+        ), delay
     if not llm.configured():
         return SupportAnswer(
             deterministic_answer(facts, delay), "fallback", [], "llm_not_configured"
