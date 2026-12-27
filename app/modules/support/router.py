@@ -1,11 +1,14 @@
+import time
 from typing import Annotated, Any
 from uuid import UUID
 
 from fastapi import APIRouter, Depends, Query
 from pydantic import AliasChoices, BaseModel, ConfigDict, Field
+from redis.exceptions import RedisError
 from sqlalchemy import select
 
-from app.core import metrics
+from app.config import get_settings
+from app.core import metrics, rate_limit
 from app.core.exceptions import Forbidden
 from app.core.security import Principal, Role
 from app.dependencies import CurrentPrincipal, Session, require_roles
@@ -17,6 +20,20 @@ from app.modules.support.delays import classify
 from app.modules.support.tools import gather_facts
 
 router = APIRouter(prefix="/api/support", tags=["support"])
+# Per caller, per minute. The provider's free tier allows about 10 requests a minute per
+# model and one answer takes 2-3, so this keeps one chatty user from starving everyone.
+LLM_ANSWERS_PER_MINUTE = 6
+
+
+async def _llm_allowed(principal: Principal) -> bool:
+    if not get_settings().rate_limit_enabled:
+        return True
+    window = int(time.time()) // rate_limit.WINDOW_SECONDS
+    try:
+        count = await rate_limit.hit(f"rl:support_llm:actor:{principal.actor_id}:{window}")
+    except RedisError:
+        return True
+    return count <= LLM_ANSWERS_PER_MINUTE
 
 
 class AskRequest(BaseModel):
@@ -48,7 +65,9 @@ async def ask(body: AskRequest, session: Session, principal: CurrentPrincipal) -
             "Support answers are for the customer's own orders.", code="SUPPORT_FORBIDDEN"
         )
     facts = await gather_facts(session, get_redis(), order)
-    result, delay = await agent.answer(body.question, facts)
+    result, delay = await agent.answer(
+        body.question, facts, llm_allowed=await _llm_allowed(principal)
+    )
     await metrics.incr(metrics.SUPPORT_LLM if result.source == "llm" else metrics.SUPPORT_FALLBACK)
     return AskResponse(
         order_id=order.id,

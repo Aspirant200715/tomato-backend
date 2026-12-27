@@ -392,3 +392,22 @@ async def test_no_tool_answer_with_order_claims_is_rejected(client, world, with_
     )
     body = (await ask(client, world)).json()
     assert body["source"] == "fallback"
+
+
+async def test_over_the_llm_limit_answers_fall_back_instead_of_failing(
+    client, world, with_llm, monkeypatch
+):
+    from app.modules.support import router as support_router
+
+    monkeypatch.setattr(get_settings(), "rate_limit_enabled", True)
+    monkeypatch.setattr(support_router, "LLM_ANSWERS_PER_MINUTE", 1)
+    oid = world["order"]["id"]
+    with_llm(ScriptedLLM(tool_turn("get_assigned_rider", order_id=oid), final("No rider yet.")))
+    first = (await ask(client, world)).json()
+    assert first["source"] == "llm"
+
+    second = await ask(client, world)  # the script is empty: the LLM must not be called
+    assert second.status_code == 200
+    body = second.json()
+    assert body["source"] == "fallback" and body["fallback_reason"] == "rate_limited"
+    assert "No rider has been assigned yet" in body["answer"]

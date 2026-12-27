@@ -20,8 +20,21 @@ Every error response has this shape:
 | 404 | Resource not found, or not visible to the caller |
 | 409 | State, idempotency or concurrency conflict |
 | 422 | Request body or parameter validation failed (`VALIDATION_ERROR`) |
-| 429 | Rate limited (`Retry-After` header) |
+| 429 | Rate limited (`RATE_LIMITED`, with a `Retry-After` header and `details.bucket` / `details.limit_per_minute`) |
 | 503 | A dependency (Postgres or Redis) is unavailable |
+
+### Rate limits
+
+Limits use fixed 60 s windows in Redis. Authenticated requests are counted per actor (from the JWT), anonymous ones per client IP. `/health` and `/docs` are never limited.
+
+| Bucket | Endpoints | Limit |
+|---|---|---|
+| `auth` | `POST /api/auth/login`, `/register` | 120 / min per IP |
+| `eval` | `POST /api/eval/actors` | 120 / min per IP |
+| `webhook` | `POST /api/payments/webhook` | 3000 / min per IP |
+| `api` | everything else under `/api/` | 3000 / min per actor (or per IP without a token) |
+
+AI support also has a soft limit of 6 LLM answers per minute per caller. Over it, the request still returns `200` with a deterministic answer and `"fallback_reason": "rate_limited"`. It is never `429`.
 
 ## Evaluator contracts (kept exactly)
 
@@ -165,6 +178,10 @@ A rider whose last ping is more than 60 s old is offline: it is excluded from di
 | `GET /api/riders/{id}/offers` | `{"offers": [{"offer_id", "order_id"}]}` with the rider's own pending, unexpired offers | `403 RIDER_MISMATCH` |
 | `POST /api/riders/{id}/offers/{offerId}/accept` | `{"status": "ACCEPTED", "offer_id", "order_id", "rider_id", "assignment_id"}` | `404 OFFER_NOT_FOUND` (not this rider's offer), `409 OFFER_EXPIRED`, `409 OFFER_NOT_PENDING`, `409 ORDER_ALREADY_ASSIGNED`, `409 ORDER_NOT_AVAILABLE`, `409 RIDER_AT_CAPACITY`, `409 RIDER_OFFLINE` |
 | `POST /api/riders/{id}/offers/{offerId}/decline` | `{"status": "DECLINED", "offer_id", "order_id"}`; the next rider is offered immediately | `404`, `409 OFFER_NOT_PENDING` / `OFFER_EXPIRED` |
+
+**Dispatch order.** Normally the nearest fresh rider with a free slot within 5 km is offered first, then the nearest within 10 km.
+
+**Surge.** Surge is on when more orders near this restaurant are waiting for a rider than there are riders with a free slot within 10 km. "Waiting" means READY in the last 30 minutes and not yet assigned. In surge, dispatch searches the full 10 km at once and offers the rider with the most free slots first, nearest first among equals. The offer records `radius_km: 10`, and the `dispatch.offered` event records `surge: true`.
 
 `GET /api/orders/{id}` exposes `dispatch_status`, which is one of `NOT_STARTED`, `SEARCHING`, `OFFERED`, `ASSIGNED`, `NO_RIDER` or `CLOSED`. `NO_RIDER` is the honest "no rider assigned yet" state, and the order is retried automatically.
 

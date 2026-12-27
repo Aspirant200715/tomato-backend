@@ -8,6 +8,7 @@ from app.config import get_settings
 from app.core.exceptions import register_exception_handlers
 from app.core.logging import configure_logging
 from app.core.middleware import RequestContextMiddleware
+from app.core.rate_limit import RateLimitMiddleware
 from app.database import engine
 from app.integrations.redis import close_redis
 from app.modules.auth.router import router as auth_router
@@ -42,7 +43,8 @@ def create_app() -> FastAPI:
         lifespan=lifespan,
         swagger_ui_parameters={"persistAuthorization": True},
     )
-    app.add_middleware(RequestContextMiddleware)
+    app.add_middleware(RateLimitMiddleware)
+    app.add_middleware(RequestContextMiddleware)  # outermost: 429s are logged with an id
     register_exception_handlers(app)
     app.include_router(health_router)
     app.include_router(auth_router)

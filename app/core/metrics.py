@@ -24,6 +24,7 @@ SSE_ACTIVE = "sse_active"
 WORKER_FAILURES = "worker_task_failures"
 SUPPORT_LLM = "support_llm_answers"
 SUPPORT_FALLBACK = "support_fallback_answers"
+RATE_LIMITED = "rate_limited"
 
 
 async def incr(name: str, amount: int = 1) -> None:

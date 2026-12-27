@@ -360,3 +360,51 @@ async def test_sweep_expires_due_offers_and_requeues(client, world, queued):
     assert expired == 1
     assert await offer_status(outcome.offer_id) == OfferStatus.EXPIRED
     assert ("dispatch", world["order"]["id"]) in queued
+
+
+async def test_no_surge_when_free_riders_cover_waiting_orders(client, world):
+    outcome = await dispatch(world["order"]["id"])
+    assert outcome.surge is False
+    assert str(outcome.rider_id) == world["near"]["id"]
+    async with SessionLocal() as s:
+        assert (await s.get(RiderOffer, outcome.offer_id)).radius_km == 5
+
+
+async def test_surge_widens_radius_and_prefers_the_most_free_slots(client, world):
+    """Four orders waiting, three free riders: surge. The nearest rider already carries an
+    order, so the next idle rider is offered first and the full radius is recorded."""
+    for _ in range(3):
+        await ready_order(client, world["customer"], world["restaurant"])
+    async with SessionLocal() as s:
+        await s.execute(
+            update(Rider).where(Rider.id == UUID(world["near"]["id"])).values(active_load=1)
+        )
+        await s.commit()
+
+    outcome = await dispatch(world["order"]["id"])
+    assert outcome.surge is True
+    assert str(outcome.rider_id) == world["mid"]["id"]  # 2 free slots beats nearer with 1
+    async with SessionLocal() as s:
+        assert (await s.get(RiderOffer, outcome.offer_id)).radius_km == 10
+        event = await s.scalar(
+            select(OrderEvent).where(
+                OrderEvent.order_id == UUID(world["order"]["id"]),
+                OrderEvent.event_type == "dispatch.offered",
+            )
+        )
+        assert event.details["surge"] is True
+
+
+async def test_stale_or_distant_waiting_orders_do_not_trigger_surge(client, world):
+    """Orders that went READY long ago (stuck elsewhere) are not competing for these riders."""
+    others = [await ready_order(client, world["customer"], world["restaurant"]) for _ in range(3)]
+    async with SessionLocal() as s:
+        await s.execute(
+            update(Order)
+            .where(Order.id.in_([UUID(o["id"]) for o in others]))
+            .values(ready_at=func.now() - timedelta(hours=2))
+        )
+        await s.commit()
+    outcome = await dispatch(world["order"]["id"])
+    assert outcome.surge is False
+    assert str(outcome.rider_id) == world["near"]["id"]

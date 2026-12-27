@@ -10,6 +10,7 @@ os.environ["CELERY_BROKER_URL"] = os.environ["REDIS_URL"]
 os.environ["SECRET_KEY"] = "test-secret-key-0123456789abcdef-0123456789"
 os.environ["PAYMENT_WEBHOOK_SECRET"] = "whsec_test_secret"
 os.environ["ENABLE_EVAL_ACTORS"] = "true"
+os.environ["RATE_LIMIT_ENABLED"] = "false"  # enabled explicitly in its own tests
 os.environ["LLM_API_KEY"] = ""
 
 import asyncio

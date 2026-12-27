@@ -34,6 +34,7 @@ async def run_dispatch(order_id: UUID) -> service.DispatchOutcome:
             "reason": outcome.reason,
             "rider_id": str(outcome.rider_id) if outcome.rider_id else None,
             "offer_id": str(outcome.offer_id) if outcome.offer_id else None,
+            "surge": outcome.surge,
         },
     )
     return outcome
