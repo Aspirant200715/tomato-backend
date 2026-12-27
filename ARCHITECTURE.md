@@ -130,7 +130,7 @@ Jobs are delivered at least once (Celery `acks_late`). Every task re-reads datab
 
 ## Scaling: what is measured and what breaks first
 
-The simulator ran on the local stack with one API process and one worker: 100 moving riders, 300 orders in 2 minutes, at 143 req/s.
+On the live deployment (2 API and 2 worker processes), 100 moving riders and 300 orders in 2 minutes gave: READY to first offer p50 60 ms and p95 0.59 s; accept p95 108 ms server-side; zero violations. The README records how the live runs exposed and fixed two queue-amplification bugs. Locally, with one API process and one worker, the same load ran at 143 req/s.
 - Zero double assignments and zero capacity violations.
 - READY to first offer: p50 18 ms.
 - Accept: p95 28 ms.
@@ -168,8 +168,8 @@ erDiagram
 
 | Process | Command | Instances |
 |---|---|---|
-| api | `uvicorn app.main:app` | 1 or more (stateless; SSE fan-out via Redis Streams) |
-| worker | `celery -A app.workers.celery_app worker -B` | 1 (beat is embedded, so exactly one instance runs beat) |
+| api | `uvicorn app.main:app`, `WEB_CONCURRENCY=2` | 1 replica with 2 processes; stateless, so more can be added (SSE fans out through Redis Streams) |
+| worker | `celery -A app.workers.celery_app worker -B --concurrency=2` | 1 replica with 2 pool processes (beat is embedded, so exactly one replica runs beat) |
 | migrations | `alembic upgrade head` | Pre-deploy step on every release |
 | PostgreSQL 16 | managed | 1 |
 | Redis 7 | managed | 1 |
