@@ -126,6 +126,40 @@ Results, local Docker stack with one API process and one worker process, 100 rid
 | HTTP | 20,218 requests at 143 req/s; accept p95 28 ms, ping p95 9 ms, offer poll p95 8 ms |
 | SSE | 20 streams, all closed by the server after delivery |
 
+### Live deployment
+
+The simulator ran against the Railway deployment, from a single client machine in India to the Amsterdam region: 100 riders and 300 orders over 120 s. The first three live runs found two queueing bugs. Each fix was measured with a fresh run:
+
+| Live run | Change | Server: READY to first offer, p50 / p95 | Server: READY to assigned, p50 | Delivered | Double assignments / over capacity |
+|---|---|---|---|---|---|
+| 1 | baseline, 1 API and 1 worker process | 37 s / 78 s | 42 s | 299/300 | 0 / 0 |
+| 2 | one queued dispatch job per order (#18) | 25 s / 56 s | 32 s | 300/300 | 0 / 0 |
+| 3 | one queued outbox pass (#19), worker `--concurrency=2` | 0.17 s / 1.1 s | 5.8 s | 300/300 | 0 / 0 |
+| 4 | API `WEB_CONCURRENCY=2` | **0.06 s / 0.59 s** | **4.7 s** | **300/300** | **0 / 0** |
+
+In run 4, the server also handled:
+- 300 double-tap accepts, each with exactly one winner;
+- 13 poach attempts, all `404`;
+- 30 idempotent retries, each returning the same order;
+- 20 SSE streams, all closed by the server after delivery.
+
+Server-side request times in run 4, from the API's request logs:
+
+| Endpoint | p50 | p95 |
+|---|---|---|
+| offer poll | 10 ms | 20 ms |
+| location ping | 21 ms | 69 ms |
+| accept | 43 ms | 108 ms |
+| status change | 46 ms | 237 ms |
+
+**Root causes found by the live runs.** On Railway each database round trip takes a few milliseconds, against well under one locally, so a single worker process fell behind. Two things then fed the backlog:
+- **Duplicate dispatch jobs.** The retry sweep re-enqueued every waiting order every 2 s with no dedupe, so an order stuck in the queue gained a duplicate job each time.
+- **One publish job per commit.** The outbox was kicked after every commit, about 1,200 tasks in three minutes, and most found nothing to publish.
+
+The fix was one queued job per order and one queued publish pass, using a Redis `SET NX` guard that the job releases when it starts. Two worker and two API processes then gave the headroom. Worker CPU never went above 0.4 vCPU: the problem was queueing, not compute.
+
+**Client-side latency.** Seen from the client, request times were p50 0.4–2 s and p95 about 8 s. That is mostly the network path from one machine in India to Amsterdam, multiplied by about 200 concurrent connections. The server-side table above shows the application's share. READY to assigned also includes the rider's 1 s poll interval and that client-side delay.
+
 `GET /api/admin/metrics` (admin) reports the same invariants plus dispatch latency, offer outcomes, the outbox and queue backlog, stale riders, SSE connections, webhook rejections and duplicates, and AI fallback counts.
 
 ## Tech stack
@@ -186,6 +220,8 @@ See [.env.example](.env.example). Never commit real secrets.
 | `OFFER_TTL_SECONDS` | offer expiry (30) |
 | `RIDER_OFFLINE_SECONDS` | ping silence before a rider counts as offline (60) |
 | `LLM_API_KEY`, `LLM_MODEL` | Groq key and model for AI support (empty means template answers only) |
+| `WEB_CONCURRENCY` | uvicorn worker processes (default 1; 2 in production) |
+| `DB_POOL_SIZE`, `DB_MAX_OVERFLOW` | SQLAlchemy pool per process (10 and 10) |
 
 ## Deployment
 
@@ -200,8 +236,11 @@ Production variables, set on the Railway services rather than in the repo:
 - `SECRET_KEY`
 - `PAYMENT_WEBHOOK_SECRET`
 - `ENABLE_EVAL_ACTORS=true` for the evaluation period
+- `WEB_CONCURRENCY=2` on the api service, which sets the uvicorn worker processes
 - `LLM_API_KEY` and `LLM_MODEL`
 - `DATABASE_URL` and `REDIS_URL`, which reference the managed services
+
+The worker start command is `celery -A app.workers.celery_app worker -B --loglevel=INFO --concurrency=2`.
 
 Seed the demo logins once with `railway ssh --service api -- python -m scripts.seed`, after setting `SEED_ADMIN_PASSWORD` and `SEED_DEMO_PASSWORD`.
 
@@ -233,7 +272,7 @@ Examples where the AI's first attempt was wrong and was caught by tests or live 
 
 - **ETA** is straight-line distance at an assumed city speed plus a buffer, not road routing. Responses label it `straight_line_estimate`.
 - **Offers are sequential and pulled.** One rider at a time is offered an order, and riders poll `GET /offers`. When riders are scarce, assignment can take 30 s per ignored offer. Pushing offers over SSE or WebSocket would remove the polling.
-- **One worker replica.** Beat is embedded in the worker (`-B`), so the worker must run as a single replica. Scaling out means moving beat to its own process. Running two would be wasteful but still correct, because every job is idempotent.
+- **One worker replica.** Beat is embedded in the worker (`-B`), so the worker must run as a single replica; it runs 2 pool processes. Scaling out means moving beat to its own process. Running two would be wasteful but still correct, because every job is idempotent.
 - **AI quota.** The Groq free tier allows about 10 requests a minute and 100 a day per model. Beyond that, answers are deterministic (`source: "fallback"`).
 - **Payments are mocked.** Paying for a cancelled order marks it `REFUND_REQUIRED`; no refund is executed.
 - **Webhook replay window.** A replay older than 5 minutes is rejected as `401 SIGNATURE_EXPIRED` rather than answered as a duplicate. Within the window it gets `200 duplicate`.

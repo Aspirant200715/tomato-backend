@@ -146,3 +146,15 @@ In production the signing key must be at least 32 characters, and startup fails 
 **Decision:** order input accepts common field spellings (`restaurantId`, `qty`, `price`, `item_name` and so on) and ignores unknown fields. Output always uses one fixed schema.
 
 The idempotency hash is computed over the *validated* body. Two spellings of the same order therefore count as the same request.
+
+## D18. One queued job per order, one queued outbox pass
+**Decision:** `enqueue_dispatch` and `kick_outbox` take a Redis `SET NX` guard (30 s TTL) before sending. A job releases its guard when it starts.
+
+**Why:** live load on Railway showed retry amplification. Database round trips there take milliseconds, so one worker fell behind. The 2 s sweep then re-enqueued every waiting order, and every commit kicked its own publish job. The queue grew faster than it drained: READY to first offer reached p50 37 s.
+
+With the guard, every trigger collapses into the one queued job. Releasing the guard at start means anything that happens during the job can still queue a fresh one.
+
+**Failure modes:**
+- A lost job's guard expires, and the sweep re-enqueues the order.
+- If Redis is unavailable for the guard, the job is sent anyway. Jobs are idempotent, so a duplicate only wastes work.
+- A failed broker send deletes the guard.
