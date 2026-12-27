@@ -32,24 +32,36 @@ def _guard_redis() -> Redis:
     return _redis
 
 
+OUTBOX_GUARD_KEY = "outbox:kick:queued"
+
+
 def dispatch_guard_key(order_id: UUID | str) -> str:
     return f"dispatch:queued:{order_id}"
+
+
+def _send_once(key: str, task: str, args: list[str] | None = None) -> None:
+    """Send `task` unless an identical job is already queued (its guard is still held).
+
+    The job releases the guard when it starts, so later triggers queue a fresh run; if the
+    job is lost, the guard expires. Without Redis the job is sent anyway: duplicates are
+    harmless because every job is idempotent, only wasteful.
+    """
+    try:
+        if not _guard_redis().set(key, 1, nx=True, ex=DISPATCH_GUARD_SECONDS):
+            return
+    except RedisError:
+        logger.warning("job_guard_unavailable", extra={"key": key}, exc_info=True)
+    try:
+        celery_app.send_task(task, args=args)
+    except Exception:
+        _guard_redis().delete(key)
+        raise
 
 
 def enqueue_dispatch(order_id: UUID) -> None:
     """At most one queued dispatch job per order: the READY event, retries and the sweep
     all collapse into it, so a slow worker cannot be buried under duplicates."""
-    key = dispatch_guard_key(order_id)
-    try:
-        if not _guard_redis().set(key, 1, nx=True, ex=DISPATCH_GUARD_SECONDS):
-            return
-    except RedisError:
-        logger.warning("dispatch_guard_unavailable", exc_info=True)  # duplicates are harmless
-    try:
-        celery_app.send_task(DISPATCH_ORDER, args=[str(order_id)])
-    except Exception:
-        _guard_redis().delete(key)
-        raise
+    _send_once(dispatch_guard_key(order_id), DISPATCH_ORDER, [str(order_id)])
 
 
 def enqueue_expiry(offer_id: UUID, countdown: float) -> None:
@@ -57,7 +69,8 @@ def enqueue_expiry(offer_id: UUID, countdown: float) -> None:
 
 
 def kick_outbox() -> None:
-    celery_app.send_task(PUBLISH_OUTBOX)
+    """One queued publish at a time: a single pass drains every event committed before it."""
+    _send_once(OUTBOX_GUARD_KEY, PUBLISH_OUTBOX)
 
 
 async def kick_outbox_async() -> None:
