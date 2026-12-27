@@ -2,6 +2,7 @@ from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
 
 from fastapi import FastAPI
+from fastapi.responses import RedirectResponse
 
 from app.config import get_settings
 from app.core.exceptions import register_exception_handlers
@@ -53,6 +54,11 @@ def create_app() -> FastAPI:
     app.include_router(support_router)
     app.include_router(ops_router)
     app.include_router(eval_router)
+
+    @app.get("/", include_in_schema=False)
+    async def root() -> RedirectResponse:
+        return RedirectResponse("/docs")  # the bare live link lands on the API docs
+
     return app
 
 

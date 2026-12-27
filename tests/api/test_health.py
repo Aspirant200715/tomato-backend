@@ -45,3 +45,9 @@ async def test_request_id_is_echoed_or_generated(client):
 async def test_openapi_docs_available(client):
     assert (await client.get("/docs")).status_code == 200
     assert (await client.get("/openapi.json")).json()["info"]["title"] == "Tomato Live"
+
+
+async def test_root_redirects_to_docs(client):
+    r = await client.get("/", follow_redirects=False)
+    assert r.status_code == 307
+    assert r.headers["location"] == "/docs"
