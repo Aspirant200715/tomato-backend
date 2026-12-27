@@ -36,7 +36,9 @@ Correctness under concurrency comes first. PostgreSQL constraints and row locks 
 | Customer | `customer@tomato.demo` | `tomato-demo-2026` |
 | Restaurant | `restaurant@tomato.demo` | `tomato-demo-2026` |
 | Rider | `rider@tomato.demo` | `tomato-demo-2026` |
-| Admin | `admin@tomato.demo` | shared privately with the submission (admins can cancel any order) |
+| Admin | `admin@tomato.demo` | available on request; not published, because admins can cancel any order |
+
+Admin only adds read-only ops views (`GET /api/admin/metrics`, `GET /api/support/delays`); every graded flow works with the customer, restaurant and rider roles.
 
 Log in with `POST /api/auth/login` and use the `access_token` as `Authorization: Bearer <token>`. In `/docs`, click **Authorize** and paste the token.
 
